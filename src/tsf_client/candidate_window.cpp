@@ -922,6 +922,7 @@ void CCandidateWindow::Hide() {
     m_rcHeader = { 0, 0, 0, 0 };
     m_selectedIndex = 0;
     m_hoveredIndex = -1;
+    m_hasLastMouseScreenPoint = false;
     m_isHoveringMgrBtn = false;
     m_isHoveringMoreBtn = false;
     m_isHoveringPrevBtn = false;
@@ -1266,6 +1267,10 @@ void CCandidateWindow::LayoutAndShow(const CandidateDisplaySnapshot& snapshot, P
     m_lastLayoutPos = { x, y };
     ApplyWindowRounding(totalWidth, totalHeight);
 
+    // Showing, moving, or rebuilding a candidate page must not count as the
+    // user moving onto a candidate. Seed before SetWindowPos can generate any
+    // mouse notifications, including when the same HWND is already visible.
+    m_hasLastMouseScreenPoint = GetCursorPos(&m_lastMouseScreenPoint) != FALSE;
     SetWindowPos(
         m_hWnd,
         HWND_TOPMOST,
@@ -1374,6 +1379,18 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, 
 
     if (uMsg == WM_MOUSEMOVE && pThis) {
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+        POINT screenPt = pt;
+        if (!ClientToScreen(hWnd, &screenPt)) {
+            return 0;
+        }
+        bool pointerMoved = pThis->m_hasLastMouseScreenPoint &&
+            (screenPt.x != pThis->m_lastMouseScreenPoint.x ||
+             screenPt.y != pThis->m_lastMouseScreenPoint.y);
+        pThis->m_lastMouseScreenPoint = screenPt;
+        pThis->m_hasLastMouseScreenPoint = true;
+        if (!pointerMoved) {
+            return 0;
+        }
         int newHovered = -1;
         for (size_t i = 0; i < pThis->m_candidateRects.size(); ++i) {
             if (PtInRect(&pThis->m_candidateRects[i], pt)) {
@@ -1428,6 +1445,9 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, 
 
     if (uMsg == WM_MOUSELEAVE && pThis) {
         pThis->m_trackingMouse = false;
+        // Preserve normal re-entry even if it lands on the same client point
+        // as the last hover, while ignoring leave notifications from relayout.
+        pThis->m_hasLastMouseScreenPoint = GetCursorPos(&pThis->m_lastMouseScreenPoint) != FALSE;
         if (pThis->m_hoveredIndex != -1 || pThis->m_pressedIndex != -1) {
             pThis->m_hoveredIndex = -1;
             pThis->m_pressedIndex = -1;

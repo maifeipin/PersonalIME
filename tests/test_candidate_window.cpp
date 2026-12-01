@@ -219,6 +219,79 @@ int main() {
     }
     std::wcout << L"[PASS] Verified: Candidate keyboard/mouse selection switch, click commit, and wheel paging." << std::endl;
 
+    // 7a. A stationary pointer must not select whichever candidate appears
+    // beneath it when the popup/page changes or Windows synthesizes a move.
+    {
+        struct RestoreCursor {
+            POINT point{};
+            bool valid = GetCursorPos(&point) != FALSE;
+            ~RestoreCursor() { if (valid) SetCursorPos(point.x, point.y); }
+        } restoreCursor;
+        CCandidateWindow win;
+        CandidateDisplaySnapshot snap{};
+        snap.candidates = { L"1. 首选", L"2. 次选", L"3. 鼠标下的词" };
+        snap.raw_input = L"ceshi";
+        snap.preview_text = L"首选";
+        snap.candidate_version = 1;
+        snap.initial_selected_index = 0;
+        POINT anchor{100, 100};
+        win.Show(snap, anchor);
+        RECT target = win.GetCandidateRects()[2];
+        POINT cursor{(target.left + target.right) / 2, (target.top + target.bottom) / 2};
+        ClientToScreen(win.GetHwnd(), &cursor);
+        CHECK_EQ(SetCursorPos(cursor.x, cursor.y) != FALSE, true, L"Place pointer before showing new page");
+        win.Show(snap, anchor);
+
+        auto sendMoveAtCursor = [&]() {
+            POINT pt{};
+            GetCursorPos(&pt);
+            ScreenToClient(win.GetHwnd(), &pt);
+            LPARAM position = MAKELPARAM(pt.x, pt.y);
+            SendMessageW(win.GetHwnd(), WM_MOUSEMOVE, 0, position);
+            return position;
+        };
+        sendMoveAtCursor();
+        sendMoveAtCursor();
+        CHECK_EQ(win.GetHoveredIndex(), -1, L"Stationary pointer must not create hover on popup show");
+        CHECK_EQ(win.GetSelectedIndex(), 0, L"Synthetic moves must preserve first candidate");
+        CHECK_EQ(win.GetSnapshot().preview_text, std::wstring(L"首选"), L"Stationary pointer must preserve preedit preview");
+
+        // One real screen-pixel movement is enough; no arbitrary delay or
+        // requirement to first leave the candidate window is imposed.
+        CHECK_EQ(SetCursorPos(cursor.x + 1, cursor.y) != FALSE, true, L"Move pointer into candidate");
+        LPARAM movedPosition = sendMoveAtCursor();
+        CHECK_EQ(win.GetHoveredIndex(), 2, L"Real movement must enable hover selection");
+        CHECK_EQ(win.GetSelectedIndex(), 2, L"Real movement must select hovered candidate");
+        win.SetSelectedIndex(1);
+        SendMessageW(win.GetHwnd(), WM_MOUSEMOVE, 0, movedPosition);
+        CHECK_EQ(win.GetSelectedIndex(), 1, L"Duplicate move must not undo keyboard selection");
+
+        ++snap.candidate_version;
+        win.Show(snap, anchor);
+        sendMoveAtCursor();
+        CHECK_EQ(win.GetSelectedIndex(), 0, L"New candidate snapshot must require new pointer movement");
+        anchor.x += 8;
+        win.Show(snap, anchor);
+        sendMoveAtCursor();
+        CHECK_EQ(win.GetSelectedIndex(), 0, L"Moving popup beneath stationary pointer must not select a word");
+        CHECK_EQ(win.GetHoveredIndex(), -1, L"Relayout must not create hover");
+        win.Hide();
+        win.Show(snap, anchor);
+        sendMoveAtCursor();
+        CHECK_EQ(win.GetSelectedIndex(), 0, L"Hide/show must reset pointer baseline");
+
+        // An explicit click remains intentional even without a preceding move.
+        int clicked = -1;
+        win.SetOnSelectCandidate([&](int index) { clicked = index; });
+        target = win.GetCandidateRects()[2];
+        LPARAM click = MAKELPARAM((target.left + target.right) / 2, (target.top + target.bottom) / 2);
+        SendMessageW(win.GetHwnd(), WM_LBUTTONDOWN, MK_LBUTTON, click);
+        SendMessageW(win.GetHwnd(), WM_LBUTTONUP, 0, click);
+        CHECK_EQ(clicked, 2, L"Explicit candidate click must still commit normally");
+        win.Destroy();
+    }
+    std::wcout << L"[PASS] Verified: Stationary pointer cannot change candidates on show, refresh, or relayout." << std::endl;
+
     // 8. Paging arrow buttons (< and >) rendering, hit test, and click callbacks
     {
         CCandidateWindow win;

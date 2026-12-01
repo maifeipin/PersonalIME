@@ -217,6 +217,10 @@ private:
     std::vector<RECT> m_candidateRects;
     int m_selectedIndex = 0;
     int m_hoveredIndex = -1;
+    // Screen coordinates distinguish physical pointer movement from window
+    // movement/layout changes, which can also generate WM_MOUSEMOVE.
+    POINT m_lastMouseScreenPoint{0, 0};
+    bool m_hasLastMouseScreenPoint = false;
     int m_pressedIndex = -1;
     uint32_t m_pressedVersion = 0;
     uint64_t m_pressedContextId = 0;
