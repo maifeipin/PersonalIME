@@ -2146,40 +2146,79 @@ int main(int argc, char* argv[]) {
         CHECK_TRUE(fbClient.NotifyCommitSuccess(sid, cid, keyResp.commit_event_id), L"Macro NotifyCommitSuccess succeeded and cleaned up pending_commits");
 
         // 4c. Verify Windows v-number 13-digit overflow blocks Space, publishes overflow notice, and recovers on Backspace
+        IpcKeyRequest overflowReq = keyReq;
+        overflowReq.protocol_version = IPC_PROTOCOL_VERSION_STAGE7;
+        overflowReq.context_epoch = 1;
+        SetIpcRequestOwnerInstanceId(overflowReq, 9901);
+        overflowReq.candidate_version = 0;
+        const auto hasNumberNotice = [](const IpcKeyResponse& response) {
+            return !response.has_commit && response.commit_length == 0 &&
+                   (response.status_flags & IPC_STATUS_HAS_QUERY_CODE) != 0 &&
+                   wcsstr(response.commit_text, L"超出数值范围（整数最多12位，小数最多16位）") != nullptr;
+        };
         const uint32_t vOverIntKeys[] = { 'V', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '1', '2', '3' };
         for (uint32_t vk : vOverIntKeys) {
-            keyReq.msg_type = static_cast<uint32_t>(IpcMsgType::KeyDown);
-            keyReq.vk_code = vk;
-            CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"v1234567890123 KeyDown handled");
+            overflowReq.msg_type = static_cast<uint32_t>(IpcMsgType::KeyDown);
+            overflowReq.vk_code = vk;
+            CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"v1234567890123 KeyDown handled");
         }
         CHECK_EQUAL(keyResp.candidate_count, 0u, L"13-digit v-number must produce 0 selectable candidates");
         CHECK_TRUE((keyResp.status_flags & IPC_STATUS_ERROR) != 0, L"13-digit v-number sets IPC_STATUS_ERROR");
-        keyReq.vk_code = VK_SPACE;
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"Space on overflowed v-number eaten");
+        CHECK_TRUE(hasNumberNotice(keyResp), L"Stage 7 publishes the numeric limit notice without committing");
+        overflowReq.vk_code = VK_SPACE;
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"Space on overflowed v-number eaten");
         CHECK_EQUAL(keyResp.has_commit, 0u, L"Space on overflowed v-number must NOT commit");
-        keyReq.vk_code = VK_BACK;
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"Backspace from 13 to 12 digits handled");
+        CHECK_TRUE(hasNumberNotice(keyResp), L"Blocked Space preserves the notice");
+        overflowReq.vk_code = VK_BACK;
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"Backspace from 13 to 12 digits handled");
         CHECK_TRUE(keyResp.candidate_count >= 3, L"Backspace to 12 digits restores financial macro candidates");
-        keyReq.vk_code = VK_ESCAPE;
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"Escape clears 12-digit v-number");
+        CHECK_TRUE((keyResp.status_flags & IPC_STATUS_ERROR) == 0 &&
+                   wcsstr(keyResp.commit_text, L"超出数值范围") == nullptr,
+                   L"Backspace clears the error and notice");
+        overflowReq.vk_code = VK_ESCAPE;
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"Escape clears 12-digit v-number");
 
         // 4d. Verify Windows 130-char buffer cap overflow blocks BOTH Space and Enter from committing truncated prefix
-        keyReq.vk_code = 'V';
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"Start 130-char v-number");
-        keyReq.vk_code = '8';
+        overflowReq.vk_code = 'V';
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"Start 130-char v-number");
+        overflowReq.vk_code = '8';
         for (int i = 0; i < 129; ++i) {
-            CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"Append digit up to and beyond 127 cap");
+            CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"Append digit up to and beyond 127 cap");
         }
         CHECK_EQUAL(keyResp.candidate_count, 0u, L"130-char buffer overflow has 0 candidates");
         CHECK_TRUE((keyResp.status_flags & IPC_STATUS_ERROR) != 0, L"130-char buffer overflow sets IPC_STATUS_ERROR");
-        keyReq.vk_code = VK_SPACE;
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1 && keyResp.has_commit == 0,
+        CHECK_TRUE(hasNumberNotice(keyResp), L"Stage 7 publishes the numeric limit notice without committing");
+        overflowReq.vk_code = VK_SPACE;
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1 && keyResp.has_commit == 0,
                    L"Space blocked on 130-char truncated buffer");
-        keyReq.vk_code = VK_RETURN;
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1 && keyResp.has_commit == 0,
+        overflowReq.vk_code = VK_RETURN;
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1 && keyResp.has_commit == 0,
                    L"Enter blocked on 130-char truncated buffer");
-        keyReq.vk_code = VK_ESCAPE;
-        CHECK_TRUE(fbClient.SendRequest(keyReq, keyResp, 200) && keyResp.handled == 1, L"Escape resets 130-char overflow state");
+        overflowReq.vk_code = VK_ESCAPE;
+        CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled == 1, L"Escape resets 130-char overflow state");
+
+        // 4e. Both language toggles discard a truncated prefix without a raw commit or pending event.
+        for (bool shiftTap : {true, false}) {
+            overflowReq.vk_code = 'V';
+            CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled, L"Start toggle test");
+            overflowReq.vk_code = '8';
+            for (int i = 0; i < 127; ++i) {
+                CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled, L"Cross buffer cap");
+            }
+            CHECK_TRUE(wcslen(keyResp.composition) == 127 && hasNumberNotice(keyResp), L"Truncated prefix visible");
+            overflowReq.vk_code = shiftTap ? VK_SHIFT : VK_SPACE;
+            overflowReq.mode_arg = shiftTap ? IPC_KEYDOWN_SHIFT_TAP : 0;
+            overflowReq.modifiers = shiftTap ? 0 : 2;
+            CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled, L"Toggle to English");
+            CHECK_TRUE(!keyResp.has_commit && keyResp.commit_event_id == 0 && keyResp.has_composition &&
+                       keyResp.composition[0] == 0 && keyResp.candidate_count == 0 &&
+                       (keyResp.status_flags & (IPC_MODE_CHINESE | IPC_STATUS_ERROR | IPC_STATUS_HAS_QUERY_CODE)) == 0,
+                       L"Language toggle clears overflow without committing the truncated prefix");
+            CHECK_TRUE(fbClient.SendRequest(overflowReq, keyResp, 200) && keyResp.handled &&
+                       (keyResp.status_flags & IPC_MODE_CHINESE) != 0, L"Toggle back to Chinese");
+            overflowReq.mode_arg = 0;
+            overflowReq.modifiers = 0;
+        }
 
         // 5. Mixed input disabled: no cross-scheme matching
         fbClient.Disconnect();
