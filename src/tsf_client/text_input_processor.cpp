@@ -3110,6 +3110,9 @@ bool CTextInputProcessor::ProcessKeyInternal(
             snap.raw_input = resp.has_composition ? resp.composition : L"";
             if (!resp.has_commit && (resp.status_flags & IPC_STATUS_HAS_QUERY_CODE) != 0 && resp.commit_text[0] != L'\0') {
                 snap.query_code = resp.commit_text;
+                if (resp.candidate_count == 0 && (resp.status_flags & IPC_STATUS_ERROR) != 0) {
+                    snap.has_status_notice = true;
+                }
             }
             if (!cands.empty() && snap.initial_selected_index >= 0 &&
                 snap.initial_selected_index < static_cast<int>(cands.size())) {

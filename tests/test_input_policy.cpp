@@ -1,4 +1,5 @@
 #include "../src/core/strategy/input_coordinator.h"
+#include "../src/core/strategy/composition_overflow.h"
 #include "../src/core/strategy/smart_macro.h"
 #include "../src/core/strategy/input_policy.h"
 #include "../src/core/strategy/input_policy_json.h"
@@ -1361,6 +1362,39 @@ void TestDynamicSmartMacroExpansion(InputCoordinator& coordinator, EntryReposito
     auto resVOverFrac31 = coordinator.Query("v0.123456789012345678901234567899");
     AssertCondition(resVOverFrac31.status == CoordinatorStatus::InputLengthExceeded && resVOverFrac31.candidates.empty(),
                     "33-char 'v0.123456789012345678901234567899' returns InputLengthExceeded without truncation");
+
+    // 6d. Shared Windows/macOS CompositionOverflow state machine (127-char Windows cap & Backspace recovery)
+    {
+        std::wstring winComp = L"v";
+        std::size_t dropped = 0;
+        constexpr std::size_t kWinCap = 127;
+        for (int i = 0; i < 126; ++i) {
+            AssertCondition(CompositionOverflow::TryAppend(winComp, dropped, L'8', kWinCap),
+                            "Appending up to 127 chars succeeds without dropping");
+        }
+        AssertCondition(winComp.length() == 127 && dropped == 0, "Composition reaches exact 127 cap with 0 dropped");
+        AssertCondition(CompositionOverflow::BlocksCandidateCommit(WideToUtf8(winComp), dropped),
+                        "127-char v-number blocks candidate commit via v-number range overflow");
+        AssertCondition(!CompositionOverflow::BlocksRawCommit(dropped),
+                        "At exact 127 chars with 0 dropped, raw commit is not truncated");
+
+        // 128th and 129th characters exceed buffer cap: tracked in dropped, blocking BOTH candidate and raw commits
+        AssertCondition(!CompositionOverflow::TryAppend(winComp, dropped, L'9', kWinCap), "128th char increments dropped");
+        AssertCondition(!CompositionOverflow::TryAppend(winComp, dropped, L'9', kWinCap), "129th char increments dropped");
+        AssertCondition(winComp.length() == 127 && dropped == 2, "2 dropped chars recorded beyond 127 cap");
+        AssertCondition(CompositionOverflow::BlocksCandidateCommit(WideToUtf8(winComp), dropped) &&
+                        CompositionOverflow::BlocksRawCommit(dropped),
+                        "Buffer overflow blocks both candidate (Space/1-9) and raw (Enter/Shift) commits");
+
+        // Backspace consumes dropped chars first before touching visible composition
+        AssertCondition(!CompositionOverflow::Backspace(winComp, dropped) && dropped == 1 && winComp.length() == 127,
+                        "1st Backspace consumes 1st dropped char without shrinking 127-char prefix");
+        AssertCondition(!CompositionOverflow::Backspace(winComp, dropped) && dropped == 0 && winComp.length() == 127,
+                        "2nd Backspace consumes last dropped char, clearing raw-commit block");
+        AssertCondition(!CompositionOverflow::BlocksRawCommit(dropped), "Raw commit unblocked once dropped == 0");
+        AssertCondition(CompositionOverflow::Backspace(winComp, dropped) && winComp.length() == 126,
+                        "3rd Backspace pops visible character once dropped == 0");
+    }
 
     // 7. Non-macro & malformed v-number check
     auto resA = coordinator.Query("a");

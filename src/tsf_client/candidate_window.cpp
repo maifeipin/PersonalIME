@@ -862,6 +862,7 @@ std::wstring CCandidateWindow::ExtractCandidateCoreText(const std::wstring& form
 }
 
 bool CCandidateWindow::ShouldShowPreeditHeader(const CandidateDisplaySnapshot& snap, PreeditDisplayMode displayMode) {
+    if (snap.has_status_notice && !snap.query_code.empty()) return true;
     bool hasPreedit = !snap.raw_input.empty() || !snap.query_code.empty();
     if (!hasPreedit) return false;
     if (displayMode == PreeditDisplayMode::Always) return true;

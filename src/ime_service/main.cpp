@@ -18,6 +18,7 @@
 #include "../common/stage7_settings_codec.h"
 #include "../core/engine/ime_engine.h"
 #include "../core/strategy/input_coordinator.h"
+#include "../core/strategy/composition_overflow.h"
 #include "../core/types.h"
 #include "../core/encoding/shuangpin_decoder.h"
 #include "admin_server.h"
@@ -149,6 +150,12 @@ struct ContextState {
     std::wstring prev_composition; // For rollback
     std::string current_query_code;
 
+    // Characters typed beyond MAX_COMPOSITION_LENGTH. While > 0 the visible composition is a truncated
+    // prefix of the user's input, so all commit paths are blocked until Backspace consumes them.
+    static constexpr size_t MAX_COMPOSITION_LENGTH = 127;
+    size_t overflow_dropped = 0;
+    size_t prev_overflow_dropped = 0; // For rollback, paired with prev_composition
+
     // Stage 4: Input Coordinator integration
     std::shared_ptr<const ime::InputPolicy> policy_snapshot;
     int current_dict_index = 0;
@@ -279,6 +286,7 @@ static void RefreshEmojiMatches(ContextState& st) {
 
 static void ClearActiveCandidateState(ContextState& st) {
     st.composition.clear();
+    st.overflow_dropped = 0;
     st.cached_coord_query = {};
     st.matched_emojis.clear();
     st.published_page_slots.clear();
@@ -389,6 +397,15 @@ static void PopulateCandidatesPage(IpcKeyResponse& resp, ContextState& st) {
                     resp.status_flags |= IPC_STATUS_HAS_QUERY_CODE;
                 }
             }
+        } else if (resp.has_commit == 0 &&
+                   (st.overflow_dropped > 0 ||
+                    st.cached_coord_query.status == ime::CoordinatorStatus::InputLengthExceeded)) {
+            std::wstring notice = ime::SmartMacroProcessor::IsVNumberComposition(st.current_query_code)
+                ? L"⚠ 超出数值范围（整数最多12位，小数最多16位）"
+                : L"⚠ 输入长度超出上限";
+            SafeCopyCandidateText(resp.commit_text, sizeof(resp.commit_text) / sizeof(wchar_t), notice);
+            resp.commit_length = 0;
+            resp.status_flags |= IPC_STATUS_HAS_QUERY_CODE;
         }
     }
 }
@@ -410,6 +427,19 @@ static void PopulateCandidates(ContextState& st, IpcKeyResponse& resp) {
 
     std::string code = ime::WideToUtf8(st.composition);
     st.current_query_code = code;
+
+    if (st.overflow_dropped > 0) {
+        // Buffer overflow: publish no selectable candidates and flag the error instead of querying a truncated code
+        st.cached_coord_query = {};
+        st.cached_coord_query.raw_code = code;
+        st.cached_coord_query.status = ime::CoordinatorStatus::InputLengthExceeded;
+        st.cached_coord_query.error_message = "Composition exceeds maximum buffer length";
+        st.matched_emojis.clear();
+        st.candidate_version++;
+        resp.candidate_version = st.candidate_version;
+        PopulateCandidatesPage(resp, st);
+        return;
+    }
 
     // Ensure policy snapshot is locked for this composition
     if (!st.policy_snapshot && g_engine.GetCoordinator()) {
@@ -511,6 +541,7 @@ static bool IsVNumberComposition(const std::wstring& comp) {
 
 static void ResetContextCompositionAndState(ContextState& state) {
     state.composition.clear();
+    state.overflow_dropped = 0;
     state.prev_composition.clear();
     state.current_query_code.clear();
     state.cached_coord_query = {};
@@ -591,6 +622,7 @@ void HandleClient(HANDLE hPipe) {
         }
         else if (req.msg_type == static_cast<uint32_t>(IpcMsgType::Rollback)) {
             state.composition = state.prev_composition;
+            state.overflow_dropped = state.prev_overflow_dropped;
             state.current_page = 0;
             state.has_paged = false;
             state.AdvanceGeneration();
@@ -1434,7 +1466,9 @@ void HandleClient(HANDLE hPipe) {
             }
             else if ((mods & 2) && vk == VK_SPACE) {
                 // Ctrl + Space: toggle Chinese / English (commit uncommitted raw composition when switching to English)
-                if (state.is_chinese && !state.composition.empty()) {
+                // A truncated (overflowed) composition is discarded rather than committed.
+                if (state.is_chinese && !state.composition.empty() &&
+                    !ime::CompositionOverflow::BlocksRawCommit(state.overflow_dropped)) {
                     SafeCopyCommitText(resp, state.composition);
                     resp.commit_event_id = 0;
                 }
@@ -1452,7 +1486,9 @@ void HandleClient(HANDLE hPipe) {
             }
             else if ((vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) &&
                      (req.mode_arg & IPC_KEYDOWN_SHIFT_TAP) != 0) {
-                if (state.is_chinese && !state.composition.empty()) {
+                // A truncated (overflowed) composition takes the plain toggle path below, which discards it uncommitted.
+                if (state.is_chinese && !state.composition.empty() &&
+                    !ime::CompositionOverflow::BlocksRawCommit(state.overflow_dropped)) {
                     // First confirm raw composition commit via durable pending transaction (no learning);
                     // client will toggle to English after commit settles.
                     uint64_t evId = NextEventId();
@@ -1585,6 +1621,8 @@ void HandleClient(HANDLE hPipe) {
                             resp.handled = 0;
                         } else {
                             state.prev_composition = state.composition;
+                            state.prev_overflow_dropped = 0;
+                            state.overflow_dropped = 0;
                             wchar_t ch = static_cast<wchar_t>(L'a' + (vk - 'A'));
                             state.composition.push_back(ch);
                             state.current_page = 0;
@@ -1600,6 +1638,8 @@ void HandleClient(HANDLE hPipe) {
                         } else {
                             // Semicolon ';' starts custom phrase (e.g. ;dz)
                             state.prev_composition = state.composition;
+                            state.prev_overflow_dropped = 0;
+                            state.overflow_dropped = 0;
                             state.composition.push_back(L';');
                             state.current_page = 0;
                             state.AdvanceGeneration();
@@ -1627,22 +1667,23 @@ void HandleClient(HANDLE hPipe) {
                 else {
                     // Active composition non-empty
                     state.prev_composition = state.composition;
+                    state.prev_overflow_dropped = state.overflow_dropped;
 
                     if (vk >= 'A' && vk <= 'Z') {
-                        if (state.composition.length() < 127) {
-                            wchar_t ch = static_cast<wchar_t>(L'a' + (vk - 'A'));
-                            state.composition.push_back(ch);
-                            state.current_page = 0;
-                            state.has_paged = false;
-                            state.AdvanceGeneration();
-                            PopulateCandidates(state, resp);
-                        }
+                        wchar_t ch = static_cast<wchar_t>(L'a' + (vk - 'A'));
+                        ime::CompositionOverflow::TryAppend(state.composition, state.overflow_dropped, ch,
+                                                            ContextState::MAX_COMPOSITION_LENGTH);
+                        state.current_page = 0;
+                        state.has_paged = false;
+                        state.AdvanceGeneration();
+                        PopulateCandidates(state, resp);
                         resp.handled = 1;
                     }
                     else if (vk == VK_OEM_7) {
                         // Apostrophe in Pinyin or Shuangpin explicit syllable separation (e.g. xi'an)
-                        if ((state.scheme == ime::InputScheme::Pinyin || state.scheme == ime::InputScheme::Shuangpin) && state.composition.length() < 127) {
-                            state.composition.push_back(L'\'');
+                        if (state.scheme == ime::InputScheme::Pinyin || state.scheme == ime::InputScheme::Shuangpin) {
+                            ime::CompositionOverflow::TryAppend(state.composition, state.overflow_dropped, L'\'',
+                                                                ContextState::MAX_COMPOSITION_LENGTH);
                             state.current_page = 0;
                             state.has_paged = false;
                             state.AdvanceGeneration();
@@ -1654,8 +1695,9 @@ void HandleClient(HANDLE hPipe) {
                     }
                     else if (vk == VK_OEM_1) {
                         // Semicolon in Shuangpin (e.g. Microsoft layout uses ';' for 'ing') or if custom phrase started with ';'
-                        if ((state.scheme == ime::InputScheme::Shuangpin || (!state.composition.empty() && state.composition.front() == L';')) && state.composition.length() < 127) {
-                            state.composition.push_back(L';');
+                        if (state.scheme == ime::InputScheme::Shuangpin || (!state.composition.empty() && state.composition.front() == L';')) {
+                            ime::CompositionOverflow::TryAppend(state.composition, state.overflow_dropped, L';',
+                                                                ContextState::MAX_COMPOSITION_LENGTH);
                             state.current_page = 0;
                             state.has_paged = false;
                             state.AdvanceGeneration();
@@ -1667,16 +1709,15 @@ void HandleClient(HANDLE hPipe) {
                              (req.mode_arg & IPC_KEYDOWN_EXPLICIT_SELECT) == 0 &&
                              (mods & 1) == 0 &&
                              ((vk >= '0' && vk <= '9') || (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9))) {
-                        if (state.composition.length() < 127) {
-                            wchar_t digit = (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)
-                                ? static_cast<wchar_t>(L'0' + (vk - VK_NUMPAD0))
-                                : static_cast<wchar_t>(L'0' + (vk - '0'));
-                            state.composition.push_back(digit);
-                            state.current_page = 0;
-                            state.has_paged = false;
-                            state.AdvanceGeneration();
-                            PopulateCandidates(state, resp);
-                        }
+                        wchar_t digit = (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)
+                            ? static_cast<wchar_t>(L'0' + (vk - VK_NUMPAD0))
+                            : static_cast<wchar_t>(L'0' + (vk - '0'));
+                        ime::CompositionOverflow::TryAppend(state.composition, state.overflow_dropped, digit,
+                                                            ContextState::MAX_COMPOSITION_LENGTH);
+                        state.current_page = 0;
+                        state.has_paged = false;
+                        state.AdvanceGeneration();
+                        PopulateCandidates(state, resp);
                         resp.handled = 1;
                     }
                     else if (IsVNumberComposition(state.composition) &&
@@ -1684,13 +1725,20 @@ void HandleClient(HANDLE hPipe) {
                              state.composition.find(L'.') == std::wstring::npos &&
                              (mods & 1) == 0 &&
                              (vk == VK_OEM_PERIOD || vk == VK_DECIMAL)) {
-                        if (state.composition.length() < 127) {
-                            state.composition.push_back(L'.');
-                            state.current_page = 0;
-                            state.has_paged = false;
-                            state.AdvanceGeneration();
-                            PopulateCandidates(state, resp);
-                        }
+                        ime::CompositionOverflow::TryAppend(state.composition, state.overflow_dropped, L'.',
+                                                            ContextState::MAX_COMPOSITION_LENGTH);
+                        state.current_page = 0;
+                        state.has_paged = false;
+                        state.AdvanceGeneration();
+                        PopulateCandidates(state, resp);
+                        resp.handled = 1;
+                    }
+                    else if ((vk == VK_SPACE || (vk >= '1' && vk <= '9')) &&
+                             ime::CompositionOverflow::BlocksCandidateCommit(ime::WideToUtf8(state.composition),
+                                                                             state.overflow_dropped)) {
+                        // Overflowed buffer or out-of-range v-number: refuse to commit a truncated / unconvertible value.
+                        // Composition is kept and the error state re-published; Backspace recovers.
+                        PopulateCandidates(state, resp);
                         resp.handled = 1;
                     }
                     else if (vk >= '1' && vk <= static_cast<uint32_t>('0' + GetEffectivePageSize(state))) {
@@ -1955,11 +2003,17 @@ void HandleClient(HANDLE hPipe) {
                             resp.handled = 0;
                         }
                     }
+                    else if (vk == VK_RETURN && ime::CompositionOverflow::BlocksRawCommit(state.overflow_dropped)) {
+                        // Truncated raw composition must not be committed
+                        PopulateCandidates(state, resp);
+                        resp.handled = 1;
+                    }
                     else if (vk == VK_RETURN) {
                         // Commit raw composition string unlearned
                         SafeCopyCommitText(resp, state.composition);
                         resp.commit_event_id = 0;
                         state.composition.clear();
+                        state.overflow_dropped = 0;
                         state.cached_coord_query = {};
                         state.current_dict_index = 0;
                         state.policy_snapshot = nullptr;
@@ -1971,7 +2025,7 @@ void HandleClient(HANDLE hPipe) {
                         resp.handled = 1;
                     }
                     else if (vk == VK_BACK) {
-                        state.composition.pop_back();
+                        ime::CompositionOverflow::Backspace(state.composition, state.overflow_dropped);
                         state.current_page = 0;
                         state.has_paged = false;
                         state.AdvanceGeneration();
@@ -1980,6 +2034,7 @@ void HandleClient(HANDLE hPipe) {
                     }
                     else if (vk == VK_ESCAPE) {
                         state.composition.clear();
+                        state.overflow_dropped = 0;
                         state.cached_coord_query = {};
                         state.current_dict_index = 0;
                         state.policy_snapshot = nullptr;

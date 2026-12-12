@@ -60,8 +60,30 @@ struct CandidateBarView: View {
     let page: Int
     let totalPages: Int
     weak var delegate: CandidatePanelDelegate?
+    /// Non-selectable status line (e.g. overflow warning). When set, no candidates, numbers,
+    /// highlight, hover or click handling are rendered.
+    var notice: String? = nil
 
     var body: some View {
+        if let notice {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.orange)
+                Text(notice)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .allowsHitTesting(false)
+        } else {
+            candidateBar
+        }
+    }
+
+    private var candidateBar: some View {
         HStack(spacing: 2) {
             ForEach(items) { item in
                 let isSelected = item.id == selectedIndex
@@ -159,6 +181,7 @@ struct CandidateBarView: View {
     private var effectView: NSVisualEffectView?
     private var hostingView: NSHostingView<CandidateBarView>?
     private var items: [CandidateDisplayItem] = []
+    private var notice: String?
     private var selectedIndex: Int = 0
     private var page: Int = 1
     private var totalPages: Int = 1
@@ -192,9 +215,28 @@ struct CandidateBarView: View {
         }
 
         self.items = newItems
+        self.notice = nil
         self.selectedIndex = min(max(selectedIndex, 0), newItems.count - 1)
         self.page = max(page, 1)
         self.totalPages = max(totalPages, 1)
+
+        rebuildContent()
+        reposition(at: point)
+        panel?.orderFrontRegardless()
+    }
+
+    /// Shows a non-selectable status line instead of candidates.
+    @objc(showNotice:atPoint:)
+    public func showNotice(_ text: String, at point: CGPoint) {
+        guard !text.isEmpty else {
+            hidePanel()
+            return
+        }
+        self.items = []
+        self.notice = text
+        self.selectedIndex = 0
+        self.page = 1
+        self.totalPages = 1
 
         rebuildContent()
         reposition(at: point)
@@ -218,6 +260,7 @@ struct CandidateBarView: View {
     @objc public func hidePanel() {
         panel?.orderOut(nil)
         items = []
+        notice = nil
         selectedIndex = 0
     }
 
@@ -282,7 +325,8 @@ struct CandidateBarView: View {
                                                  selectedIndex: selectedIndex,
                                                  page: page,
                                                  totalPages: totalPages,
-                                                 delegate: delegate)
+                                                 delegate: delegate,
+                                                 notice: notice)
         resizeToFit()
     }
 
@@ -293,7 +337,7 @@ struct CandidateBarView: View {
         if fitting.width <= 1 || fitting.height <= 1 {
             let estimated = items.reduce(CGFloat(0)) { acc, item in
                 acc + CGFloat(item.text.count) * 16 + (item.reverseLookupCode.isEmpty ? 32 : 60)
-            } + 60
+            } + CGFloat(notice?.count ?? 0) * 14 + 60
             fitting = CGSize(width: max(100, estimated), height: 36)
         }
         let size = NSSize(width: ceil(fitting.width), height: max(36, ceil(fitting.height)))

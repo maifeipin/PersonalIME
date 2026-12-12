@@ -3,6 +3,7 @@
 #import "PersonalIME-Swift.h"
 #import "../src/mac_client/ImeBridge.h"
 #import "../src/mac_client/PersonalIMEInputController.h"
+#include <algorithm>
 #include <iostream>
 #include <cstdlib>
 
@@ -10,6 +11,7 @@
     BOOL _isVisible;
     NSArray<NSString *> *_lastCandidates;
     NSInteger _lastSelectedIndex;
+    NSString *_lastNotice;
 }
 + (CandidatePanelController *)shared {
     static CandidatePanelController *inst = nil;
@@ -20,6 +22,7 @@
 - (BOOL)isVisible { return _isVisible; }
 - (NSArray<NSString *> *)lastCandidates { return _lastCandidates ?: @[]; }
 - (NSInteger)lastSelectedIndex { return _lastSelectedIndex; }
+- (NSString *)lastNotice { return _lastNotice; }
 - (void)showCandidates:(NSArray<NSString *> *)candidates
           reverseCodes:(NSArray<NSString *> *)reverseCodes
               isPinned:(NSArray<NSNumber *> *)isPinned
@@ -27,17 +30,39 @@
                   page:(NSInteger)page
             totalPages:(NSInteger)totalPages
                atPoint:(CGPoint)point {
+    if (candidates.count == 0) {
+        [self hidePanel];
+        return;
+    }
     _isVisible = YES;
     _lastCandidates = [candidates copy];
-    _lastSelectedIndex = selectedIndex;
+    _lastNotice = nil;
+    // Match production CandidateWindow.swift clamping behavior identically
+    NSInteger maxIdx = (NSInteger)candidates.count - 1;
+    _lastSelectedIndex = std::min(std::max(selectedIndex, (NSInteger)0), maxIdx);
+}
+- (void)showNotice:(NSString *)text atPoint:(CGPoint)point {
+    if (text.length == 0) {
+        [self hidePanel];
+        return;
+    }
+    _isVisible = YES;
+    _lastCandidates = @[];
+    _lastNotice = [text copy];
+    _lastSelectedIndex = 0;
 }
 - (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages {
-    _lastSelectedIndex = index;
+    if (_lastCandidates.count == 0) {
+        return;
+    }
+    NSInteger maxIdx = (NSInteger)_lastCandidates.count - 1;
+    _lastSelectedIndex = std::min(std::max(index, (NSInteger)0), maxIdx);
 }
 - (void)hidePanel {
     _isVisible = NO;
     _lastCandidates = @[];
-    _lastSelectedIndex = -1;
+    _lastNotice = nil;
+    _lastSelectedIndex = 0;
 }
 @end
 
@@ -238,18 +263,18 @@ int main(int argc, const char * argv[]) {
         }
         TEST_ASSERT([mockClient.markedText isEqualToString:longFrac]);
         TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
-        TEST_ASSERT([CandidatePanelController shared].lastSelectedIndex == -1);
-        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count == 1);
-        TEST_ASSERT([[CandidatePanelController shared].lastCandidates[0] containsString:@"超出数值范围"]);
-        // Space and candidate panel click must both refuse to commit any truncated/wrong value
+        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count == 0);
+        TEST_ASSERT([[CandidatePanelController shared].lastNotice containsString:@"超出数值范围"]);
+        // Space, digits, and candidate panel click must all refuse to commit any truncated/wrong value
         TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        TEST_ASSERT([controller inputText:@"1" client:mockClient] == YES);
         [[CandidatePanelController shared].delegate candidatePanelDidSelectWithIndexOnPage:0];
         TEST_ASSERT(mockClient.committedBuffer.length == 0);
         TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == YES);
         TEST_ASSERT([mockClient.markedText isEqualToString:@""]);
-        std::cout << "[PASS] 33-char v-number overflow explicitly prompted and blocked wrong Space/click commit" << std::endl;
+        std::cout << "[PASS] 33-char v-number overflow displayed non-selectable notice and blocked Space/click commit" << std::endl;
 
-        // 5f. P2 regression: >12 integer digits 'v1234567890123' shows overflow prompt, blocks Space, and recovers on Backspace
+        // 5f. P2 regression: >12 integer digits 'v1234567890123' shows non-selectable notice, blocks Space, and recovers on Backspace
         [mockClient reset];
         NSString *overInt = @"v1234567890123";
         for (NSUInteger i = 0; i < overInt.length; ++i) {
@@ -258,18 +283,20 @@ int main(int argc, const char * argv[]) {
         }
         TEST_ASSERT([mockClient.markedText isEqualToString:@"v1234567890123"]);
         TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
-        TEST_ASSERT([CandidatePanelController shared].lastSelectedIndex == -1);
-        TEST_ASSERT([[CandidatePanelController shared].lastCandidates[0] containsString:@"超出数值范围"]);
+        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count == 0);
+        TEST_ASSERT([[CandidatePanelController shared].lastNotice containsString:@"超出数值范围"]);
         TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
         TEST_ASSERT(mockClient.committedBuffer.length == 0);
-        // Backspace once -> 12 integer digits 'v123456789012' recovers valid candidates and commits cleanly
+        // Backspace once -> 12 integer digits 'v123456789012' recovers valid candidates (clears notice) and commits cleanly
         TEST_ASSERT([controller didCommandBySelector:@selector(deleteBackward:) client:mockClient] == YES);
         TEST_ASSERT([mockClient.markedText isEqualToString:@"v123456789012"]);
         TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
+        TEST_ASSERT([CandidatePanelController shared].lastNotice == nil);
+        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count == 3);
         TEST_ASSERT([CandidatePanelController shared].lastSelectedIndex == 0);
         TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
         TEST_ASSERT([mockClient.committedBuffer isEqualToString:@"壹仟贰佰叁拾肆亿伍仟陆佰柒拾捌万玖仟零壹拾贰元整"]);
-        std::cout << "[PASS] 13-digit integer overflow prompt and Backspace recovery to 12-digit commit verified" << std::endl;
+        std::cout << "[PASS] 13-digit integer overflow non-selectable notice and Backspace recovery to 12-digit commit verified" << std::endl;
 
         // 5g. Hard buffer cap (70 chars > 64) blocks both Space and Return from committing truncated string
         [mockClient reset];
@@ -278,7 +305,8 @@ int main(int argc, const char * argv[]) {
             TEST_ASSERT([controller inputText:@"8" client:mockClient] == YES);
         }
         TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
-        TEST_ASSERT([[CandidatePanelController shared].lastCandidates[0] containsString:@"超出数值范围"]);
+        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count == 0);
+        TEST_ASSERT([[CandidatePanelController shared].lastNotice containsString:@"超出数值范围"]);
         TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
         TEST_ASSERT([controller didCommandBySelector:@selector(insertNewline:) client:mockClient] == YES);
         TEST_ASSERT(mockClient.committedBuffer.length == 0);
@@ -294,6 +322,29 @@ int main(int argc, const char * argv[]) {
         [controller activateServer:mockClient];
         [controller deactivateServer:mockClient];
         std::cout << "[PASS] Headless empty-composition cancelOperation: and server lifecycle verified without crash" << std::endl;
+
+        // 5i. P2 regression: normal (non-overflow) input preserves original pass-through behavior on 0-candidate Space and out-of-range digit
+        [mockClient reset];
+        [bridge setMixedInputEnabled:NO];
+        for (NSString *key in @[@"z", @"z", @"z", @"z"]) {
+            TEST_ASSERT([controller inputText:key client:mockClient] == YES);
+        }
+        TEST_ASSERT([mockClient.markedText isEqualToString:@"zzzz"]);
+        // Zero normal candidates without overflow -> Space returns NO (pass-through preserved)
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == NO);
+        TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == YES);
+
+        [mockClient reset];
+        for (NSString *key in @[@"a", @"a", @"a", @"a"]) {
+            TEST_ASSERT([controller inputText:key client:mockClient] == YES);
+        }
+        // 'aaaa' in pure Wubi has fewer than 9 candidates -> pressing '9' returns NO (pass-through preserved)
+        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count > 0 &&
+                    [CandidatePanelController shared].lastCandidates.count < 9);
+        TEST_ASSERT([controller inputText:@"9" client:mockClient] == NO);
+        TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == YES);
+        [bridge setMixedInputEnabled:YES];
+        std::cout << "[PASS] Normal non-overflow input Space and out-of-range digit pass-through preserved" << std::endl;
 
         // 6. Policy switching
         [bridge setPrimaryScheme:@"pinyin"];

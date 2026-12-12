@@ -19,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) BOOL isVisible;
 @property (nonatomic, copy, readonly) NSArray<NSString *> *lastCandidates;
 @property (nonatomic, assign, readonly) NSInteger lastSelectedIndex;
+@property (nonatomic, copy, readonly, nullable) NSString *lastNotice;
 
 - (void)showCandidates:(NSArray<NSString *> *)candidates
           reverseCodes:(NSArray<NSString *> *)reverseCodes
@@ -28,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
             totalPages:(NSInteger)totalPages
                atPoint:(CGPoint)point;
 - (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages;
+- (void)showNotice:(NSString *)text atPoint:(CGPoint)point;
 - (void)hidePanel;
 @end
 

@@ -5,6 +5,7 @@
 #import "ImeBridge.h"
 #import "PersonalIME-Swift.h"
 
+#include "core/strategy/composition_overflow.h"
 #include "core/strategy/smart_macro.h"
 #include <algorithm>
 
@@ -68,6 +69,12 @@ static BOOL IsVNumberOverflow(NSString *comp) {
     if (_hasBackingServer) {
         NSBeep();
     }
+}
+
+- (BOOL)isCurrentCompositionOverflowed {
+    const char *utf8 = _composition.UTF8String ?: "";
+    return ime::CompositionOverflow::BlocksCandidateCommit(utf8, (std::size_t)_overflowDroppedCount) ||
+           [[ImeEngineBridge sharedBridge] lastQueryLengthExceeded];
 }
 
 #pragma mark - IMKInputController Lifecycle
@@ -138,14 +145,14 @@ static BOOL IsVNumberOverflow(NSString *comp) {
         return YES;
     }
 
-    // Space commits the highlighted candidate (or blocks with alert beep if composition has no valid candidates / overflowed)
+    // Space commits the highlighted candidate (or blocks with alert beep strictly when overflowed)
     if (ch == ' ') {
-        if (_composition.length > 0) {
-            if (_candidates.count > 0 && _overflowDroppedCount == 0) {
-                [self commitCandidateOnPage:_selectedIndex client:client];
-            } else {
-                [self playAlertBeep];
-            }
+        if (_composition.length > 0 && [self isCurrentCompositionOverflowed]) {
+            [self playAlertBeep];
+            return YES;
+        }
+        if (_composition.length > 0 && _candidates.count > 0) {
+            [self commitCandidateOnPage:_selectedIndex client:client];
             return YES;
         }
         return NO;
@@ -164,17 +171,17 @@ static BOOL IsVNumberOverflow(NSString *comp) {
         }
     }
 
-    // Digits 1-9 select candidate directly on current page
+    // Digits 1-9 select candidate directly on current page (blocked only when overflowed)
     if (ch >= '1' && ch <= '9') {
+        if (_composition.length > 0 && [self isCurrentCompositionOverflowed]) {
+            [self playAlertBeep];
+            return YES;
+        }
         NSInteger indexOnPage = (NSInteger)(ch - '1');
         NSInteger pageSize = [[ImeEngineBridge sharedBridge] pageSize];
         NSInteger itemsOnPage = [self itemsOnCurrentPageWithPageSize:pageSize];
-        if (_composition.length > 0 && _overflowDroppedCount == 0 && indexOnPage < itemsOnPage) {
+        if (_composition.length > 0 && indexOnPage < itemsOnPage) {
             [self commitCandidateOnPage:indexOnPage client:client];
-            return YES;
-        }
-        if (_composition.length > 0) {
-            [self playAlertBeep];
             return YES;
         }
         return NO;
@@ -244,7 +251,7 @@ static BOOL IsVNumberOverflow(NSString *comp) {
 #pragma mark - Composition & Paging
 
 - (void)appendCharacter:(NSString *)character client:(id<IMKTextInput>)sender {
-    if (_composition.length >= kMaxCompositionLength) {
+    if (_overflowDroppedCount > 0 || _composition.length >= kMaxCompositionLength) {
         _overflowDroppedCount++;
         _currentPage = 0;
         _selectedIndex = 0;
@@ -296,16 +303,11 @@ static BOOL IsVNumberOverflow(NSString *comp) {
            selectionRange:NSMakeRange(_composition.length, 0)
          replacementRange:NSMakeRange(NSNotFound, 0)];
 
-    if (_overflowDroppedCount > 0) {
+    if (ime::CompositionOverflow::BlocksRawCommit((std::size_t)_overflowDroppedCount)) {
         _candidates = @[];
         NSString *prompt = IsVNumberComposition(_composition) ? kVNumberOverflowPrompt : kLengthOverflowPrompt;
-        [[CandidatePanelController shared] showCandidates:@[prompt]
-                                             reverseCodes:@[@""]
-                                                 isPinned:@[@NO]
-                                            selectedIndex:-1
-                                                     page:1
-                                               totalPages:1
-                                                  atPoint:[self caretPointForClient:sender]];
+        [[CandidatePanelController shared] showNotice:prompt
+                                              atPoint:[self caretPointForClient:sender]];
         return;
     }
 
@@ -317,13 +319,8 @@ static BOOL IsVNumberOverflow(NSString *comp) {
         if (bridge.lastQueryLengthExceeded || IsVNumberOverflow(_composition)) {
             NSString *prompt = IsVNumberOverflow(_composition) ? kVNumberOverflowPrompt : kLengthOverflowPrompt;
             [self playAlertBeep];
-            [[CandidatePanelController shared] showCandidates:@[prompt]
-                                                 reverseCodes:@[@""]
-                                                     isPinned:@[@NO]
-                                                selectedIndex:-1
-                                                         page:1
-                                                   totalPages:1
-                                                      atPoint:[self caretPointForClient:sender]];
+            [[CandidatePanelController shared] showNotice:prompt
+                                                  atPoint:[self caretPointForClient:sender]];
         } else {
             [[CandidatePanelController shared] hidePanel];
         }
