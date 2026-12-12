@@ -12,6 +12,7 @@
 #include "../src/common/ime_guids.h"
 #include "../src/common/ipc_protocol.h"
 #include "../src/common/admin_protocol.h"
+#include "../src/third_party/nlohmann/json.hpp"
 #include "../src/common/stage7_settings_codec.h"
 #include "../src/tsf_client/ipc_client.h"
 #include "../src/core/engine/ime_engine.h"
@@ -2843,7 +2844,8 @@ int main(int argc, char* argv[]) {
         std::atomic<bool> adminPollStop{false};
         std::atomic<int> adminPollSuccess{0};
         std::atomic<int> adminPollFail{0};
-        std::atomic<bool> sawZeroThenPositive{false};
+        std::atomic<int> zeroSamples{0};
+        std::atomic<int> positiveSamples{0};
         std::thread adminPollThread([&]() {
             std::wstring adminPipeW = L"\\\\.\\pipe\\" + ime::Utf8ToWide(wAdminPipe);
             HANDLE hAdmin = INVALID_HANDLE_VALUE;
@@ -2856,8 +2858,6 @@ int main(int argc, char* argv[]) {
                 adminPollFail.fetch_add(1);
                 return;
             }
-            bool sawZero = false;
-            bool sawPos = false;
             uint32_t reqId = 1;
             while (!adminPollStop.load()) {
                 std::string payload = R"({"action":"GetStatus","protocol_version":1})";
@@ -2894,39 +2894,49 @@ int main(int argc, char* argv[]) {
                     }
                     totalRead += readBytes;
                 }
-                if (totalRead != respHdr.payload_length || respJson.find("\"success\":true") == std::string::npos) {
+                auto reply = nlohmann::json::parse(respJson, nullptr, false);
+                if (totalRead != respHdr.payload_length || respHdr.request_id != hdr.request_id ||
+                    !reply.is_object() || !reply.contains("success") || reply["success"] != true ||
+                    !reply.contains("data") || !reply["data"].contains("wubi_entry_count") ||
+                    !reply["data"]["wubi_entry_count"].is_number_unsigned()) {
                     adminPollFail.fetch_add(1);
                     break;
                 }
-                if (respJson.find("\"wubi_entry_count\":0") != std::string::npos) {
-                    sawZero = true;
+                if (reply["data"]["wubi_entry_count"] == 0) {
+                    if (positiveSamples.load() != 0) {
+                        adminPollFail.fetch_add(1); // Published snapshot regressed.
+                        break;
+                    }
+                    zeroSamples.fetch_add(1);
                 } else {
-                    sawPos = true;
+                    positiveSamples.fetch_add(1);
                 }
                 adminPollSuccess.fetch_add(1);
                 Sleep(10);
-            }
-            if (sawZero && sawPos) {
-                sawZeroThenPositive.store(true);
             }
             CloseHandle(hAdmin);
         });
 
         bool dictReady = false;
-        for (int i = 0; i < 60; ++i) {
-            Sleep(50);
-            pingResp = {};
-            if (wClient.SendRequest(pingReq, pingResp, 80) && pingResp.handled == 1) {
-                dictReady = true;
-                break;
+        // Ping and GetStatus use separate pipes. Ping can win the race
+        // before the admin thread has sampled the published snapshot.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline && !adminPollFail.load()) {
+            if (!dictReady) {
+                pingResp = {};
+                dictReady = wClient.SendRequest(pingReq, pingResp, 80) && pingResp.handled == 1;
             }
+            if (dictReady && positiveSamples.load() > 0 && adminPollSuccess.load() >= 5) break;
+            Sleep(10);
         }
         adminPollStop.store(true);
         adminPollThread.join();
+        std::wcout << L"  Warmup: Ping ready=" << dictReady << L", zero=" << zeroSamples.load()
+                   << L", positive=" << positiveSamples.load() << L", errors=" << adminPollFail.load() << std::endl;
         CHECK_TRUE(dictReady, L"Delayed dictionary warmup completes cleanly");
         CHECK_TRUE(adminPollSuccess.load() >= 5 && adminPollFail.load() == 0,
                    L"Concurrent Admin GetStatus polling during warmup & publish succeeded with zero errors");
-        CHECK_TRUE(sawZeroThenPositive.load(),
+        CHECK_TRUE(zeroSamples.load() > 0 && positiveSamples.load() > 0,
                    L"Admin GetStatus observed wubi_entry_count transition cleanly from 0 to >0");
 
         kdResp = {};
