@@ -899,6 +899,22 @@ int main(int argc, char* argv[]) {
         client.SendRequest(req, resp, 80);
         CHECK_EQUAL(resp.handled, 0, L"KeyDown for 'A' in English half-width mode must pass through");
 
+        // Language and character width are independent, even across consecutive shortcuts.
+        auto checkShortcut = [&](uint32_t vk, uint32_t modifiers, uint32_t arg, uint32_t expected) {
+            auto key = req;
+            key.vk_code = vk;
+            key.modifiers = modifiers;
+            key.mode_arg = arg;
+            IpcKeyResponse result{};
+            return client.SendRequest(key, result, 500) && result.handled && !result.has_commit &&
+                   (result.status_flags & (IPC_MODE_CHINESE | IPC_MODE_FULL_WIDTH)) == expected;
+        };
+        CHECK_TRUE(checkShortcut(VK_SPACE, 1, 0, IPC_MODE_FULL_WIDTH), L"Shift+Space selects English full-width");
+        CHECK_TRUE(checkShortcut(VK_SHIFT, 0, IPC_KEYDOWN_SHIFT_TAP, IPC_MODE_CHINESE | IPC_MODE_FULL_WIDTH),
+                   L"Shift-tap preserves full-width when switching to Chinese");
+        CHECK_TRUE(checkShortcut(VK_SPACE, 1, 0, IPC_MODE_CHINESE), L"Shift+Space restores Chinese half-width");
+        CHECK_TRUE(checkShortcut(VK_SHIFT, 0, IPC_KEYDOWN_SHIFT_TAP, 0), L"Shift-tap preserves English half-width");
+
         // English full-width: 4 combinations of (Shift, CapsLock)
         CHECK_TRUE(client.SetMode(100, ctx, IPC_MODE_FULL_WIDTH, IPC_PROTOCOL_VERSION_STAGE4, IPC_UPDATE_FULL_WIDTH),
                    L"SetMode to Full-width succeeds");
