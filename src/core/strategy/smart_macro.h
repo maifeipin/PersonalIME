@@ -8,11 +8,49 @@
 #include <iomanip>
 #include <algorithm>
 #include "../types.h"
+#include "input_policy.h"
 
 namespace ime {
 
 class SmartMacroProcessor {
 public:
+    static constexpr size_t MAX_V_NUMBER_INT_DIGITS = 12;  // Up to hundreds of billions (千亿)
+    static constexpr size_t MAX_V_NUMBER_FRAC_DIGITS = 16; // Up to 16 fractional digits
+
+    // Checks whether rawCode is a valid v-number composition prefix or query (e.g. "v", "v123", "v123.", "v123.45"),
+    // regardless of whether the digit count exceeds conversion range limits.
+    static bool IsVNumberComposition(const std::string& rawCode) {
+        if (rawCode.empty() || (rawCode.front() != 'v' && rawCode.front() != 'V')) {
+            return false;
+        }
+        int dotCount = 0;
+        for (size_t i = 1; i < rawCode.length(); ++i) {
+            char c = rawCode[i];
+            if (c >= '0' && c <= '9') {
+                continue;
+            } else if (c == '.') {
+                if (i == 1) return false; // Bare "v." without leading integer digit is not v-number
+                dotCount++;
+                if (dotCount > 1) return false;
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Checks whether rawCode has valid v-number syntax (with at least one digit) but exceeds supported digit limits.
+    static bool IsVNumberOverflow(const std::string& rawCode) {
+        if (rawCode.length() < 2 || !IsVNumberComposition(rawCode)) {
+            return false;
+        }
+        std::string numStr = rawCode.substr(1);
+        size_t dotPos = numStr.find('.');
+        size_t intLen = (dotPos == std::string::npos) ? numStr.length() : dotPos;
+        size_t fracLen = (dotPos == std::string::npos) ? 0 : (numStr.length() - dotPos - 1);
+        return (intLen > MAX_V_NUMBER_INT_DIGITS) || (fracLen > MAX_V_NUMBER_FRAC_DIGITS);
+    }
+
     static bool IsMacroQuery(const std::string& rawCode) {
         std::string lower = rawCode;
         std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
@@ -22,22 +60,9 @@ public:
             return true;
         }
 
-        // Financial uppercase numbers: v followed by digits and at most one decimal point (e.g. v12345 or v100.5)
-        if (lower.length() >= 2 && lower.front() == 'v') {
-            bool hasDigit = false;
-            int dotCount = 0;
-            for (size_t i = 1; i < lower.length(); ++i) {
-                char c = lower[i];
-                if (c >= '0' && c <= '9') {
-                    hasDigit = true;
-                } else if (c == '.') {
-                    dotCount++;
-                    if (dotCount > 1) return false;
-                } else {
-                    return false;
-                }
-            }
-            return hasDigit;
+        // Financial uppercase numbers: v followed by digits and at most one decimal point within range limits
+        if (lower.length() >= 2 && IsVNumberComposition(lower) && !IsVNumberOverflow(lower)) {
+            return true;
         }
 
         return false;
@@ -156,7 +181,9 @@ private:
         std::string fracPart = (dotPos == std::string::npos) ? "" : str.substr(dotPos + 1);
 
         if (intPart.empty() && fracPart.empty()) return list;
-        if (intPart.length() > 12) return list; // Limit to hundreds of billions
+        if (intPart.length() > MAX_V_NUMBER_INT_DIGITS || fracPart.length() > MAX_V_NUMBER_FRAC_DIGITS) {
+            return list;
+        }
 
         static const wchar_t* const digitsUpper = L"零壹贰叁肆伍陆柒捌玖";
         static const wchar_t* const digitsLower = L"零一二三四五六七八九";

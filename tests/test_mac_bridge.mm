@@ -1,9 +1,55 @@
 #import <Foundation/Foundation.h>
 #import <InputMethodKit/InputMethodKit.h>
+#import "PersonalIME-Swift.h"
 #import "../src/mac_client/ImeBridge.h"
 #import "../src/mac_client/PersonalIMEInputController.h"
 #include <iostream>
 #include <cstdlib>
+
+@implementation CandidatePanelController {
+    BOOL _isVisible;
+    NSArray<NSString *> *_lastCandidates;
+    NSInteger _lastSelectedIndex;
+}
++ (CandidatePanelController *)shared {
+    static CandidatePanelController *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ inst = [[CandidatePanelController alloc] init]; });
+    return inst;
+}
+- (BOOL)isVisible { return _isVisible; }
+- (NSArray<NSString *> *)lastCandidates { return _lastCandidates ?: @[]; }
+- (NSInteger)lastSelectedIndex { return _lastSelectedIndex; }
+- (void)showCandidates:(NSArray<NSString *> *)candidates
+          reverseCodes:(NSArray<NSString *> *)reverseCodes
+              isPinned:(NSArray<NSNumber *> *)isPinned
+         selectedIndex:(NSInteger)selectedIndex
+                  page:(NSInteger)page
+            totalPages:(NSInteger)totalPages
+               atPoint:(CGPoint)point {
+    _isVisible = YES;
+    _lastCandidates = [candidates copy];
+    _lastSelectedIndex = selectedIndex;
+}
+- (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages {
+    _lastSelectedIndex = index;
+}
+- (void)hidePanel {
+    _isVisible = NO;
+    _lastCandidates = @[];
+    _lastSelectedIndex = -1;
+}
+@end
+
+@implementation SettingsWindowController
++ (SettingsWindowController *)shared {
+    static SettingsWindowController *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ inst = [[SettingsWindowController alloc] init]; });
+    return inst;
+}
+- (void)show {}
+@end
 
 @interface MockMacTextInputClient : NSObject
 @property (nonatomic, copy) NSString *markedText;
@@ -181,6 +227,73 @@ int main(int argc, const char * argv[]) {
         TEST_ASSERT([mockClient.committedBuffer containsString:@":"]);
         std::cout << "[PASS] macOS keystroke input 'sj' + '2' committed time macro '"
                   << [mockClient.committedBuffer UTF8String] << "'" << std::endl;
+
+        // 5e. P1 regression: 33-char fractional input 'v0.123456789012345678901234567899' must NOT silently truncate or commit wrong value
+        [mockClient reset];
+        NSString *longFrac = @"v0.123456789012345678901234567899";
+        for (NSUInteger i = 0; i < longFrac.length; ++i) {
+            NSString *chStr = [longFrac substringWithRange:NSMakeRange(i, 1)];
+            TEST_ASSERT([controller inputText:chStr client:mockClient] == YES);
+            TEST_ASSERT(mockClient.committedBuffer.length == 0);
+        }
+        TEST_ASSERT([mockClient.markedText isEqualToString:longFrac]);
+        TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
+        TEST_ASSERT([CandidatePanelController shared].lastSelectedIndex == -1);
+        TEST_ASSERT([CandidatePanelController shared].lastCandidates.count == 1);
+        TEST_ASSERT([[CandidatePanelController shared].lastCandidates[0] containsString:@"超出数值范围"]);
+        // Space and candidate panel click must both refuse to commit any truncated/wrong value
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        [[CandidatePanelController shared].delegate candidatePanelDidSelectWithIndexOnPage:0];
+        TEST_ASSERT(mockClient.committedBuffer.length == 0);
+        TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == YES);
+        TEST_ASSERT([mockClient.markedText isEqualToString:@""]);
+        std::cout << "[PASS] 33-char v-number overflow explicitly prompted and blocked wrong Space/click commit" << std::endl;
+
+        // 5f. P2 regression: >12 integer digits 'v1234567890123' shows overflow prompt, blocks Space, and recovers on Backspace
+        [mockClient reset];
+        NSString *overInt = @"v1234567890123";
+        for (NSUInteger i = 0; i < overInt.length; ++i) {
+            NSString *chStr = [overInt substringWithRange:NSMakeRange(i, 1)];
+            TEST_ASSERT([controller inputText:chStr client:mockClient] == YES);
+        }
+        TEST_ASSERT([mockClient.markedText isEqualToString:@"v1234567890123"]);
+        TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
+        TEST_ASSERT([CandidatePanelController shared].lastSelectedIndex == -1);
+        TEST_ASSERT([[CandidatePanelController shared].lastCandidates[0] containsString:@"超出数值范围"]);
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        TEST_ASSERT(mockClient.committedBuffer.length == 0);
+        // Backspace once -> 12 integer digits 'v123456789012' recovers valid candidates and commits cleanly
+        TEST_ASSERT([controller didCommandBySelector:@selector(deleteBackward:) client:mockClient] == YES);
+        TEST_ASSERT([mockClient.markedText isEqualToString:@"v123456789012"]);
+        TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
+        TEST_ASSERT([CandidatePanelController shared].lastSelectedIndex == 0);
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        TEST_ASSERT([mockClient.committedBuffer isEqualToString:@"壹仟贰佰叁拾肆亿伍仟陆佰柒拾捌万玖仟零壹拾贰元整"]);
+        std::cout << "[PASS] 13-digit integer overflow prompt and Backspace recovery to 12-digit commit verified" << std::endl;
+
+        // 5g. Hard buffer cap (70 chars > 64) blocks both Space and Return from committing truncated string
+        [mockClient reset];
+        TEST_ASSERT([controller inputText:@"v" client:mockClient] == YES);
+        for (int i = 0; i < 69; ++i) {
+            TEST_ASSERT([controller inputText:@"8" client:mockClient] == YES);
+        }
+        TEST_ASSERT([CandidatePanelController shared].isVisible == YES);
+        TEST_ASSERT([[CandidatePanelController shared].lastCandidates[0] containsString:@"超出数值范围"]);
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        TEST_ASSERT([controller didCommandBySelector:@selector(insertNewline:) client:mockClient] == YES);
+        TEST_ASSERT(mockClient.committedBuffer.length == 0);
+        TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == YES);
+        std::cout << "[PASS] 70-char hard buffer cap overflow blocked both Space and Return truncation" << std::endl;
+
+        // 5h. P2 regression: headless empty-composition cancelOperation: / selectors / lifecycle must never SIGSEGV
+        TEST_ASSERT([mockClient.markedText isEqualToString:@""]);
+        TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == NO);
+        TEST_ASSERT([controller didCommandBySelector:@selector(cancelOperation:) client:mockClient] == NO);
+        TEST_ASSERT([controller didCommandBySelector:@selector(deleteBackward:) client:mockClient] == NO);
+        TEST_ASSERT([controller didCommandBySelector:@selector(moveDown:) client:mockClient] == NO);
+        [controller activateServer:mockClient];
+        [controller deactivateServer:mockClient];
+        std::cout << "[PASS] Headless empty-composition cancelOperation: and server lifecycle verified without crash" << std::endl;
 
         // 6. Policy switching
         [bridge setPrimaryScheme:@"pinyin"];

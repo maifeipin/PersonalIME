@@ -76,6 +76,7 @@
     std::shared_ptr<const ime::InputPolicy> _cachedPolicySnapshot;
     dispatch_queue_t _queue;
     BOOL _ready;
+    BOOL _lastQueryLengthExceeded;
     NSString *_dbPath;
     NSString *_dictPath;
 }
@@ -104,6 +105,14 @@
     @synchronized(self) {
         return _ready;
     }
+}
+
+- (BOOL)lastQueryLengthExceeded {
+    __block BOOL exceeded = NO;
+    dispatch_sync(_queue, ^{
+        exceeded = self->_lastQueryLengthExceeded;
+    });
+    return exceeded;
 }
 
 - (NSString *)databasePath {
@@ -337,6 +346,7 @@
     __block NSMutableArray<ImeCandidate *> *result = nil;
     dispatch_sync(_queue, ^{
         self->_cachedQueryCandidates.clear();
+        self->_lastQueryLengthExceeded = NO;
         std::string raw = code.UTF8String ?: "";
         if (raw.empty() || !self->_engine->GetCoordinator()) {
             result = [NSMutableArray array];
@@ -345,6 +355,7 @@
         self->_cachedQueryRawCode = raw;
         self->_cachedPolicySnapshot = self->_engine->GetCoordinator()->GetPolicySnapshot();
         ime::CoordinatorQueryResult qr = self->_engine->GetCoordinator()->Query(raw, self->_cachedPolicySnapshot);
+        self->_lastQueryLengthExceeded = (qr.status == ime::CoordinatorStatus::InputLengthExceeded);
         self->_cachedQueryCandidates = qr.candidates;
         NSUInteger count = qr.candidates.size();
         result = [NSMutableArray arrayWithCapacity:count];

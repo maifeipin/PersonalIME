@@ -56,6 +56,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface ImeEngineBridge : NSObject
 
 @property (nonatomic, assign, readonly, getter=isReady) BOOL ready;
+@property (nonatomic, assign, readonly) BOOL lastQueryLengthExceeded;
 @property (nonatomic, copy, readonly) NSString *databasePath;
 @property (nonatomic, copy, readonly) NSString *dictionaryPath;
 

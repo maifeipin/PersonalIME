@@ -1344,6 +1344,24 @@ void TestDynamicSmartMacroExpansion(InputCoordinator& coordinator, EntryReposito
     AssertCondition(resV3.candidates[0].text == L"壹点贰叁肆", "v1.234 candidate 1 is 壹点贰叁肆");
     AssertCondition(resV3.candidates[1].text == L"一点二三四", "v1.234 candidate 2 is 一点二三四");
 
+    // 6c. Exact boundary limits & overflow contract (12 integer digits max, 16 fractional digits max)
+    auto resVMaxInt = coordinator.Query("v123456789012");
+    AssertCondition(resVMaxInt.status == CoordinatorStatus::Success && resVMaxInt.candidates.size() == 3,
+                    "12 integer digits 'v123456789012' succeeds within supported range");
+    auto resVOverInt = coordinator.Query("v1234567890123");
+    AssertCondition(resVOverInt.status == CoordinatorStatus::InputLengthExceeded && resVOverInt.candidates.empty(),
+                    "13 integer digits 'v1234567890123' returns InputLengthExceeded and empty candidates");
+
+    auto resVMaxFrac = coordinator.Query("v0.1234567890123456");
+    AssertCondition(resVMaxFrac.status == CoordinatorStatus::Success && resVMaxFrac.candidates.size() == 2,
+                    "16 fractional digits 'v0.1234567890123456' succeeds within supported range");
+    auto resVOverFrac17 = coordinator.Query("v0.12345678901234567");
+    AssertCondition(resVOverFrac17.status == CoordinatorStatus::InputLengthExceeded && resVOverFrac17.candidates.empty(),
+                    "17 fractional digits 'v0.12345678901234567' returns InputLengthExceeded and empty candidates");
+    auto resVOverFrac31 = coordinator.Query("v0.123456789012345678901234567899");
+    AssertCondition(resVOverFrac31.status == CoordinatorStatus::InputLengthExceeded && resVOverFrac31.candidates.empty(),
+                    "33-char 'v0.123456789012345678901234567899' returns InputLengthExceeded without truncation");
+
     // 7. Non-macro & malformed v-number check
     auto resA = coordinator.Query("a");
     for (const auto& c : resA.candidates) {

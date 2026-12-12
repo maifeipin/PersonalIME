@@ -1667,7 +1667,7 @@ void HandleClient(HANDLE hPipe) {
                              (req.mode_arg & IPC_KEYDOWN_EXPLICIT_SELECT) == 0 &&
                              (mods & 1) == 0 &&
                              ((vk >= '0' && vk <= '9') || (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9))) {
-                        if (state.composition.length() < 32) {
+                        if (state.composition.length() < 127) {
                             wchar_t digit = (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)
                                 ? static_cast<wchar_t>(L'0' + (vk - VK_NUMPAD0))
                                 : static_cast<wchar_t>(L'0' + (vk - '0'));
@@ -1684,7 +1684,7 @@ void HandleClient(HANDLE hPipe) {
                              state.composition.find(L'.') == std::wstring::npos &&
                              (mods & 1) == 0 &&
                              (vk == VK_OEM_PERIOD || vk == VK_DECIMAL)) {
-                        if (state.composition.length() < 32) {
+                        if (state.composition.length() < 127) {
                             state.composition.push_back(L'.');
                             state.current_page = 0;
                             state.has_paged = false;

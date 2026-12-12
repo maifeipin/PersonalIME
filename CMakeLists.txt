@@ -260,8 +260,8 @@ if (APPLE)
         src/mac_client/PersonalIMEInputController.mm
     )
     target_compile_options(test_mac_bridge PRIVATE -fobjc-arc)
-    target_compile_definitions(test_mac_bridge PRIVATE PERSONALIME_HEADLESS_TEST=1)
     target_include_directories(test_mac_bridge PRIVATE
+        tests/mocks
         src
         src/mac_client
     )

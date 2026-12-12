@@ -1,118 +1,31 @@
 #import "PersonalIMEInputController.h"
 
-#import "ImeBridge.h"
-#if defined(PERSONALIME_HEADLESS_TEST)
 #import <Cocoa/Cocoa.h>
 
-@protocol CandidatePanelDelegate
-- (void)candidatePanelDidSelectWithIndexOnPage:(NSInteger)indexOnPage;
-- (void)candidatePanelDidHoverWithIndexOnPage:(NSInteger)indexOnPage;
-- (void)candidatePanelDidPageWithDelta:(NSInteger)delta;
-- (void)candidatePanelDidOpenSettings;
-@end
-
-@interface CandidatePanelController : NSObject
-@property (nonatomic, class, readonly, strong) CandidatePanelController *shared;
-@property (nonatomic, weak) id<CandidatePanelDelegate> delegate;
-- (void)showCandidates:(NSArray<NSString *> *)candidates
-          reverseCodes:(NSArray<NSString *> *)reverseCodes
-              isPinned:(NSArray<NSNumber *> *)isPinned
-         selectedIndex:(NSInteger)selectedIndex
-                  page:(NSInteger)page
-            totalPages:(NSInteger)totalPages
-               atPoint:(CGPoint)point;
-- (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages;
-- (void)hidePanel;
-@end
-
-@implementation CandidatePanelController
-+ (CandidatePanelController *)shared {
-    static CandidatePanelController *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ inst = [[CandidatePanelController alloc] init]; });
-    return inst;
-}
-- (void)showCandidates:(NSArray<NSString *> *)candidates
-          reverseCodes:(NSArray<NSString *> *)reverseCodes
-              isPinned:(NSArray<NSNumber *> *)isPinned
-         selectedIndex:(NSInteger)selectedIndex
-                  page:(NSInteger)page
-            totalPages:(NSInteger)totalPages
-               atPoint:(CGPoint)point {}
-- (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages {}
-- (void)hidePanel {}
-@end
-
-@protocol SettingsDataSource
-- (NSString *)getPrimaryScheme;
-- (void)setPrimaryScheme:(NSString *)scheme;
-- (NSString *)getShuangpinLayout;
-- (void)setShuangpinLayout:(NSString *)layout;
-- (BOOL)getMixedInputEnabled;
-- (void)setMixedInputEnabled:(BOOL)enabled;
-- (NSInteger)getPageSize;
-- (void)setPageSize:(NSInteger)size;
-- (NSInteger)getFallbackThreshold;
-- (void)setFallbackThreshold:(NSInteger)threshold;
-- (BOOL)getFrequencyEnabled;
-- (void)setFrequencyEnabled:(BOOL)enabled;
-- (BOOL)getLearningEnabled;
-- (void)setLearningEnabled:(BOOL)enabled;
-- (NSDictionary<NSString *, NSNumber *> *)getStatistics;
-- (BOOL)resetLearningStats;
-- (NSString *)exportDataTo:(NSString *)path;
-- (NSString *)importDataFrom:(NSString *)path replace:(BOOL)replace;
-- (NSArray<NSDictionary<NSString *, NSString *> *> *)allUserEntries;
-- (NSString *)addUserEntryWithText:(NSString *)text scheme:(NSString *)scheme code:(NSString *)code;
-- (BOOL)deleteUserEntryWithId:(NSString *)entryId;
-@end
-
-@interface SettingsWindowController : NSObject
-@property (nonatomic, class, readonly, strong) SettingsWindowController *shared;
-@property (nonatomic, weak) id<SettingsDataSource> dataSource;
-- (void)show;
-@end
-
-@implementation SettingsWindowController
-+ (SettingsWindowController *)shared {
-    static SettingsWindowController *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ inst = [[SettingsWindowController alloc] init]; });
-    return inst;
-}
-- (void)show {}
-@end
-#else
+#import "ImeBridge.h"
 #import "PersonalIME-Swift.h"
-#endif
 
+#include "core/strategy/smart_macro.h"
 #include <algorithm>
 
-static const NSUInteger kMaxCompositionLength = 32;
+static const NSUInteger kMaxCompositionLength = 64;
+static NSString *const kVNumberOverflowPrompt = @"超出数值范围（整数最多12位，小数最多16位）";
+static NSString *const kLengthOverflowPrompt = @"输入长度超出上限";
 
 static BOOL IsVNumberComposition(NSString *comp) {
     if (comp.length == 0) {
         return NO;
     }
-    unichar first = [comp characterAtIndex:0];
-    if (first != 'v' && first != 'V') {
+    const char *utf8 = comp.UTF8String;
+    return utf8 ? (ime::SmartMacroProcessor::IsVNumberComposition(utf8) ? YES : NO) : NO;
+}
+
+static BOOL IsVNumberOverflow(NSString *comp) {
+    if (comp.length < 2) {
         return NO;
     }
-    NSInteger dotCount = 0;
-    for (NSUInteger i = 1; i < comp.length; ++i) {
-        unichar c = [comp characterAtIndex:i];
-        if (c >= '0' && c <= '9') {
-            continue;
-        } else if (c == '.') {
-            dotCount++;
-            if (dotCount > 1) {
-                return NO;
-            }
-        } else {
-            return NO;
-        }
-    }
-    return YES;
+    const char *utf8 = comp.UTF8String;
+    return utf8 ? (ime::SmartMacroProcessor::IsVNumberOverflow(utf8) ? YES : NO) : NO;
 }
 
 @interface PersonalIMEInputController () <CandidatePanelDelegate, SettingsDataSource> {
@@ -120,7 +33,9 @@ static BOOL IsVNumberComposition(NSString *comp) {
     NSArray<ImeCandidate *> *_candidates;
     NSInteger _selectedIndex;   // 0-based index within the CURRENT page
     NSInteger _currentPage;     // 0-based page index
+    NSUInteger _overflowDroppedCount;
     BOOL _englishMode;
+    BOOL _hasBackingServer;
     id<IMKTextInput> _currentClient;
 }
 @end
@@ -130,16 +45,17 @@ static BOOL IsVNumberComposition(NSString *comp) {
 - (instancetype)initWithServer:(IMKServer *)server
                       delegate:(id)delegate
                         client:(id)inputClient {
-#if defined(PERSONALIME_HEADLESS_TEST)
-    self = server ? [super initWithServer:server delegate:delegate client:inputClient] : [super init];
-#else
-    self = [super initWithServer:server delegate:delegate client:inputClient];
-#endif
+    BOOL hasServer = (server != nil);
+    self = hasServer
+        ? [super initWithServer:server delegate:delegate client:inputClient]
+        : [super init];
     if (self) {
+        _hasBackingServer = hasServer;
         _composition = @"";
         _candidates = @[];
         _selectedIndex = 0;
         _currentPage = 0;
+        _overflowDroppedCount = 0;
         _englishMode = NO;
         _currentClient = (id<IMKTextInput>)inputClient;
         [CandidatePanelController shared].delegate = self;
@@ -148,10 +64,18 @@ static BOOL IsVNumberComposition(NSString *comp) {
     return self;
 }
 
+- (void)playAlertBeep {
+    if (_hasBackingServer) {
+        NSBeep();
+    }
+}
+
 #pragma mark - IMKInputController Lifecycle
 
 - (void)activateServer:(id)sender {
-    [super activateServer:sender];
+    if (_hasBackingServer) {
+        [super activateServer:sender];
+    }
     _currentClient = (id<IMKTextInput>)sender;
     [CandidatePanelController shared].delegate = self;
     [SettingsWindowController shared].dataSource = self;
@@ -162,7 +86,9 @@ static BOOL IsVNumberComposition(NSString *comp) {
 - (void)deactivateServer:(id)sender {
     [self resetCompositionWithClient:sender];
     [[CandidatePanelController shared] hidePanel];
-    [super deactivateServer:sender];
+    if (_hasBackingServer) {
+        [super deactivateServer:sender];
+    }
 }
 
 #pragma mark - Event Handling
@@ -200,6 +126,10 @@ static BOOL IsVNumberComposition(NSString *comp) {
         // Uppercase letters commit existing composition and bypass
         if (ch >= 'A' && ch <= 'Z') {
             if (_composition.length > 0) {
+                if (_overflowDroppedCount > 0) {
+                    [self playAlertBeep];
+                    return YES;
+                }
                 [self commitRawCompositionWithClient:client];
             }
             return NO;
@@ -208,10 +138,14 @@ static BOOL IsVNumberComposition(NSString *comp) {
         return YES;
     }
 
-    // Space commits the highlighted candidate
+    // Space commits the highlighted candidate (or blocks with alert beep if composition has no valid candidates / overflowed)
     if (ch == ' ') {
-        if (_composition.length > 0 && _candidates.count > 0) {
-            [self commitCandidateOnPage:_selectedIndex client:client];
+        if (_composition.length > 0) {
+            if (_candidates.count > 0 && _overflowDroppedCount == 0) {
+                [self commitCandidateOnPage:_selectedIndex client:client];
+            } else {
+                [self playAlertBeep];
+            }
             return YES;
         }
         return NO;
@@ -235,8 +169,12 @@ static BOOL IsVNumberComposition(NSString *comp) {
         NSInteger indexOnPage = (NSInteger)(ch - '1');
         NSInteger pageSize = [[ImeEngineBridge sharedBridge] pageSize];
         NSInteger itemsOnPage = [self itemsOnCurrentPageWithPageSize:pageSize];
-        if (_composition.length > 0 && indexOnPage < itemsOnPage) {
+        if (_composition.length > 0 && _overflowDroppedCount == 0 && indexOnPage < itemsOnPage) {
             [self commitCandidateOnPage:indexOnPage client:client];
+            return YES;
+        }
+        if (_composition.length > 0) {
+            [self playAlertBeep];
             return YES;
         }
         return NO;
@@ -244,6 +182,10 @@ static BOOL IsVNumberComposition(NSString *comp) {
 
     // Punctuation and symbols flush raw composition
     if (_composition.length > 0) {
+        if (_overflowDroppedCount > 0) {
+            [self playAlertBeep];
+            return YES;
+        }
         [self commitRawCompositionWithClient:client];
         return NO;
     }
@@ -253,9 +195,9 @@ static BOOL IsVNumberComposition(NSString *comp) {
 - (BOOL)didCommandBySelector:(SEL)aSelector client:(id)sender {
     _currentClient = (id<IMKTextInput>)sender;
     if (_composition.length == 0) {
-#if defined(PERSONALIME_HEADLESS_TEST)
-        if ([self server] == nil) return NO;
-#endif
+        if (!_hasBackingServer) {
+            return NO;
+        }
         return [super didCommandBySelector:aSelector client:sender];
     }
 
@@ -270,6 +212,10 @@ static BOOL IsVNumberComposition(NSString *comp) {
     }
     if (aSelector == @selector(insertNewline:) ||
         aSelector == @selector(insertNewlineIgnoringFieldEditor:)) {
+        if (_overflowDroppedCount > 0) {
+            [self playAlertBeep];
+            return YES;
+        }
         [self commitRawCompositionWithClient:sender];
         return YES;
     }
@@ -289,9 +235,9 @@ static BOOL IsVNumberComposition(NSString *comp) {
         [self moveSelectionBy:-1 client:sender];
         return YES;
     }
-#if defined(PERSONALIME_HEADLESS_TEST)
-    if ([self server] == nil) return NO;
-#endif
+    if (!_hasBackingServer) {
+        return NO;
+    }
     return [super didCommandBySelector:aSelector client:sender];
 }
 
@@ -299,6 +245,11 @@ static BOOL IsVNumberComposition(NSString *comp) {
 
 - (void)appendCharacter:(NSString *)character client:(id<IMKTextInput>)sender {
     if (_composition.length >= kMaxCompositionLength) {
+        _overflowDroppedCount++;
+        _currentPage = 0;
+        _selectedIndex = 0;
+        [self playAlertBeep];
+        [self refreshCandidatesWithClient:sender];
         return;
     }
     _composition = [_composition stringByAppendingString:character.lowercaseString];
@@ -308,6 +259,13 @@ static BOOL IsVNumberComposition(NSString *comp) {
 }
 
 - (void)deleteBackwardWithClient:(id<IMKTextInput>)sender {
+    if (_overflowDroppedCount > 0) {
+        _overflowDroppedCount--;
+        _currentPage = 0;
+        _selectedIndex = 0;
+        [self refreshCandidatesWithClient:sender];
+        return;
+    }
     if (_composition.length == 0) {
         return;
     }
@@ -338,11 +296,37 @@ static BOOL IsVNumberComposition(NSString *comp) {
            selectionRange:NSMakeRange(_composition.length, 0)
          replacementRange:NSMakeRange(NSNotFound, 0)];
 
+    if (_overflowDroppedCount > 0) {
+        _candidates = @[];
+        NSString *prompt = IsVNumberComposition(_composition) ? kVNumberOverflowPrompt : kLengthOverflowPrompt;
+        [[CandidatePanelController shared] showCandidates:@[prompt]
+                                             reverseCodes:@[@""]
+                                                 isPinned:@[@NO]
+                                            selectedIndex:-1
+                                                     page:1
+                                               totalPages:1
+                                                  atPoint:[self caretPointForClient:sender]];
+        return;
+    }
+
     // Query coordinator with active policy
-    _candidates = [[ImeEngineBridge sharedBridge] queryCoordinatorWithCode:_composition];
+    ImeEngineBridge *bridge = [ImeEngineBridge sharedBridge];
+    _candidates = [bridge queryCoordinatorWithCode:_composition];
 
     if (_candidates.count == 0) {
-        [[CandidatePanelController shared] hidePanel];
+        if (bridge.lastQueryLengthExceeded || IsVNumberOverflow(_composition)) {
+            NSString *prompt = IsVNumberOverflow(_composition) ? kVNumberOverflowPrompt : kLengthOverflowPrompt;
+            [self playAlertBeep];
+            [[CandidatePanelController shared] showCandidates:@[prompt]
+                                                 reverseCodes:@[@""]
+                                                     isPinned:@[@NO]
+                                                selectedIndex:-1
+                                                         page:1
+                                                   totalPages:1
+                                                      atPoint:[self caretPointForClient:sender]];
+        } else {
+            [[CandidatePanelController shared] hidePanel];
+        }
         return;
     }
 
@@ -435,6 +419,7 @@ static BOOL IsVNumberComposition(NSString *comp) {
     _candidates = @[];
     _selectedIndex = 0;
     _currentPage = 0;
+    _overflowDroppedCount = 0;
     [[CandidatePanelController shared] hidePanel];
 }
 
@@ -448,6 +433,7 @@ static BOOL IsVNumberComposition(NSString *comp) {
     _candidates = @[];
     _selectedIndex = 0;
     _currentPage = 0;
+    _overflowDroppedCount = 0;
     [[CandidatePanelController shared] hidePanel];
 }
 
@@ -462,6 +448,7 @@ static BOOL IsVNumberComposition(NSString *comp) {
     _candidates = @[];
     _selectedIndex = 0;
     _currentPage = 0;
+    _overflowDroppedCount = 0;
     [[CandidatePanelController shared] hidePanel];
 }
 
@@ -482,9 +469,6 @@ static BOOL IsVNumberComposition(NSString *comp) {
 #pragma mark - Caret Geometry
 
 - (CGPoint)caretPointForClient:(id<IMKTextInput>)sender {
-#if defined(PERSONALIME_HEADLESS_TEST)
-    return NSZeroPoint;
-#endif
     NSRect lineRect = NSZeroRect;
     NSRange selected = [sender selectedRange];
     NSUInteger index = (selected.location == NSNotFound) ? 0 : selected.location;
@@ -493,6 +477,9 @@ static BOOL IsVNumberComposition(NSString *comp) {
     if (!NSEqualRects(lineRect, NSZeroRect)) {
         return NSMakePoint(lineRect.origin.x, lineRect.origin.y);
     }
+    if (!_hasBackingServer) {
+        return NSZeroPoint;
+    }
     NSPoint mouse = NSEvent.mouseLocation;
     return NSMakePoint(mouse.x, mouse.y - 20);
 }
@@ -500,12 +487,18 @@ static BOOL IsVNumberComposition(NSString *comp) {
 #pragma mark - CandidatePanelDelegate
 
 - (void)candidatePanelDidSelectWithIndexOnPage:(NSInteger)indexOnPage {
+    if (_candidates.count == 0) {
+        return;
+    }
     if (_currentClient) {
         [self commitCandidateOnPage:indexOnPage client:_currentClient];
     }
 }
 
 - (void)candidatePanelDidHoverWithIndexOnPage:(NSInteger)indexOnPage {
+    if (_candidates.count == 0) {
+        return;
+    }
     _selectedIndex = indexOnPage;
     NSInteger pageSize = [[ImeEngineBridge sharedBridge] pageSize];
     NSInteger totalPages = std::max((NSInteger)1, ((NSInteger)_candidates.count + pageSize - 1) / pageSize);

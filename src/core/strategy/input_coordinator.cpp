@@ -869,7 +869,10 @@ InputCoordinator::Query(const std::string& rawCode,
             return result;
         }
 
-        if (rawCode.length() > MAX_SHUANGPIN_INPUT_LENGTH) {
+        if (SmartMacroProcessor::IsVNumberOverflow(rawCode)) {
+            result.status = CoordinatorStatus::InputLengthExceeded;
+            result.error_message = "Financial v-number exceeds supported range (max 12 integer digits, 16 fractional digits)";
+        } else if (rawCode.length() > MAX_SHUANGPIN_INPUT_LENGTH) {
             result.status = CoordinatorStatus::InputLengthExceeded;
             result.error_message = "Input length exceeds maximum supported limit of " + std::to_string(MAX_SHUANGPIN_INPUT_LENGTH) + " characters";
         } else {
