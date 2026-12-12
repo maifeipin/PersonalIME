@@ -35,6 +35,31 @@ int main() {
     CHECK_EQ(CCandidateWindow::GetClassRefCount(), 0, L"Destructor of unused window must not decrement");
     std::wcout << L"[PASS] Verified: Unused window destruction is 100% idempotent (refs=0)." << std::endl;
 
+    // A search/edit child must resolve to its root owner without taking focus.
+    {
+        HWND a = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 80, 40, nullptr, nullptr, g_hInst, nullptr);
+        HWND b = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 80, 40, nullptr, nullptr, g_hInst, nullptr);
+        HWND child = CreateWindowW(L"EDIT", L"", WS_CHILD, 0, 0, 60, 20, a, nullptr, g_hInst, nullptr);
+        CHECK_EQ(a && b && child, true, L"Host windows created");
+        CCandidateWindow win;
+        CandidateDisplaySnapshot snap;
+        snap.candidates = { L"1. Test" };
+        HWND focus = GetFocus();
+        win.Show(snap, {100, 100}, child);
+        CHECK_EQ(GetWindow(win.GetHwnd(), GW_OWNER), a, L"Child edit resolves to root owner");
+        CHECK_EQ(GetFocus(), focus, L"Popup does not take focus");
+        win.SetPreeditDisplayMode(PreeditDisplayMode::Disabled);
+        CHECK_EQ(GetWindow(win.GetHwnd(), GW_OWNER), a, L"Relayout retains owner");
+        win.Show(snap, {110, 100}, b);
+        CHECK_EQ(GetWindow(win.GetHwnd(), GW_OWNER), b, L"New host owns popup");
+        DestroyWindow(a);
+        CHECK_EQ(IsWindow(win.GetHwnd()), TRUE, L"Old host no longer owns popup");
+        DestroyWindow(b);
+        CHECK_EQ(win.GetHwnd() == nullptr, true, L"Host destruction clears popup handle");
+        win.Show(snap, {120, 100});
+        CHECK_EQ(IsWindow(win.GetHwnd()), TRUE, L"No-host fallback recreates popup");
+        CHECK_EQ(GetWindow(win.GetHwnd(), GW_OWNER) == nullptr, true, L"No stale owner");
+    }
     // 3. Single window show and multiple destroys
     {
         CCandidateWindow window;

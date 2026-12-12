@@ -701,7 +701,7 @@ CCandidateWindow::~CCandidateWindow() {
     Destroy();
 }
 
-bool CCandidateWindow::EnsureWindow() {
+bool CCandidateWindow::EnsureWindow(HWND owner) {
     if (m_hWnd && IsWindow(m_hWnd)) {
         return true;
     }
@@ -733,7 +733,7 @@ bool CCandidateWindow::EnsureWindow() {
         L"",
         WS_POPUP,
         0, 0, 100, 30,
-        nullptr,
+        owner,
         nullptr,
         g_hInst,
         this
@@ -969,7 +969,22 @@ void CCandidateWindow::Show(const std::vector<std::wstring>& candidates, POINT p
     Show(snap, pt);
 }
 
-void CCandidateWindow::Show(const CandidateDisplaySnapshot& snapshot, POINT pt) {
+void CCandidateWindow::Show(const CandidateDisplaySnapshot& snapshot, POINT pt, HWND host) {
+    if (!ShouldShowWindow(snapshot)) {
+        Hide();
+        return;
+    }
+    // Create the popup in the host's window hierarchy from the outset.
+    HWND owner = host ? GetAncestor(host, GA_ROOT) : nullptr;
+    DWORD pid = 0;
+    if (!owner || !GetWindowThreadProcessId(owner, &pid) || pid != GetCurrentProcessId() ||
+        owner == m_hWnd || owner == m_hMenuWnd) {
+        owner = nullptr;
+    }
+    if (m_hWnd && GetWindow(m_hWnd, GW_OWNER) != owner) {
+        Destroy();
+    }
+    if (!EnsureWindow(owner)) return;
     LayoutAndShow(snapshot, pt, 0, nullptr);
 }
 
@@ -980,7 +995,7 @@ void CCandidateWindow::RelayoutCurrent() {
         RECT suggested = { m_lastLayoutPos.x, m_lastLayoutPos.y, m_lastLayoutPos.x + 1, m_lastLayoutPos.y + 1 };
         LayoutAndShow(snap, m_lastLayoutPos, m_dpi, &suggested);
     } else {
-        Show(snap, m_lastShowPt);
+        LayoutAndShow(snap, m_lastShowPt, 0, nullptr);
     }
 }
 
@@ -991,7 +1006,7 @@ void CCandidateWindow::LayoutAndShow(const CandidateDisplaySnapshot& snapshot, P
         return;
     }
 
-    if (!EnsureWindow()) {
+    if (!m_hWnd) {
         return;
     }
 
@@ -1291,6 +1306,13 @@ LRESULT CALLBACK CCandidateWindow::WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, 
         pThis = reinterpret_cast<CCandidateWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
     }
 
+    if (uMsg == WM_NCDESTROY && pThis && pThis->m_hWnd == hWnd) {
+        // An owner can destroy its popups before TSF deactivates this TIP.
+        pThis->CloseMoreMenu();
+        pThis->m_hWnd = nullptr;
+        pThis->Hide();
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
+    }
     if (uMsg == WM_MOUSEACTIVATE) {
         // Crucial: do NOT activate candidate window on mouse click, preserving host input focus!
         return MA_NOACTIVATE;
@@ -1980,7 +2002,7 @@ bool CCandidateWindow::EnsureMenuWindow() {
     if (m_hMenuWnd && IsWindow(m_hMenuWnd)) {
         return true;
     }
-    if (!EnsureWindow()) {
+    if (!m_hWnd) {
         return false;
     }
     if (!m_hasRegisteredMenuClassRef) {
@@ -2244,6 +2266,10 @@ LRESULT CALLBACK CCandidateWindow::MenuWndProc(HWND hWnd, UINT uMsg, WPARAM wPar
         pThis = reinterpret_cast<CCandidateWindow*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
     }
 
+    if (uMsg == WM_NCDESTROY && pThis && pThis->m_hMenuWnd == hWnd) {
+        pThis->m_hMenuWnd = nullptr;
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
+    }
     if (uMsg == WM_MOUSEACTIVATE) {
         return MA_NOACTIVATE;
     }

@@ -3180,10 +3180,11 @@ bool CTextInputProcessor::ProcessKeyInternal(
                         m_currentPageCount = resp.page_count;
                     }
                     POINT pt{};
+                    HWND host = nullptr;
                     if (!m_isDeactivated && m_hasFocus && m_activeContextId == contextId &&
                         m_candidateWindow.ShouldShowWindow(snap) &&
-                        ResolveAnchorPointForContext(pic, TF_INVALID_EDIT_COOKIE, nullptr, false, &pt)) {
-                        m_candidateWindow.Show(snap, pt);
+                        ResolveAnchorPointForContext(pic, TF_INVALID_EDIT_COOKIE, nullptr, false, &pt, &host)) {
+                        m_candidateWindow.Show(snap, pt, host);
                     } else {
                         HideCandidateWindowIfOwnedBy(contextId);
                     }
@@ -3716,7 +3717,8 @@ bool CTextInputProcessor::ResolveAnchorPointForContext(
     TfEditCookie ec,
     ITfRange* pRange,
     bool hasValidEditCookie,
-    POINT* outPt)
+    POINT* outPt,
+    HWND* outHost)
 {
     if (!pContext || !outPt) return false;
     uint64_t contextId = reinterpret_cast<uint64_t>(pContext);
@@ -3725,6 +3727,19 @@ bool CTextInputProcessor::ResolveAnchorPointForContext(
     ITfContextView* pView = nullptr;
     HRESULT hrView = pContext->GetActiveView(&pView);
     uint64_t viewId = reinterpret_cast<uint64_t>(pView);
+
+    // Resolve ownership even when the text extent or cached anchor succeeds.
+    auto usableHost = [](HWND hwnd) {
+        DWORD pid = 0;
+        return hwnd && IsWindowVisible(hwnd) && GetWindowThreadProcessId(hwnd, &pid) &&
+               pid == GetCurrentProcessId();
+    };
+    HWND hWndView = nullptr;
+    if (FAILED(hrView) || !pView || FAILED(pView->GetWnd(&hWndView)) || !usableHost(hWndView)) {
+        HWND focus = GetFocus();
+        hWndView = usableHost(focus) ? focus : nullptr;
+    }
+    if (outHost) *outHost = hWndView;
 
     // 1. If in a valid edit session, try GetTextExt on pRange or current selection range
     if (hasValidEditCookie && SUCCEEDED(hrView) && pView) {
@@ -3769,20 +3784,6 @@ bool CTextInputProcessor::ResolveAnchorPointForContext(
     }
 
     // 3. Fallback to view HWND or same-process focus HWND rectangle clamped to monitor work area
-    HWND hWndView = nullptr;
-    if (pView) {
-        pView->GetWnd(&hWndView);
-    }
-    if (!hWndView || !IsWindow(hWndView) || !IsWindowVisible(hWndView)) {
-        HWND hFocus = GetFocus();
-        if (hFocus && IsWindow(hFocus) && IsWindowVisible(hFocus)) {
-            DWORD focusPid = 0;
-            GetWindowThreadProcessId(hFocus, &focusPid);
-            if (focusPid == GetCurrentProcessId()) {
-                hWndView = hFocus;
-            }
-        }
-    }
     if (hWndView && IsWindow(hWndView) && IsWindowVisible(hWndView)) {
         RECT rcWnd{};
         if (GetWindowRect(hWndView, &rcWnd) && rcWnd.right > rcWnd.left && rcWnd.bottom > rcWnd.top) {

@@ -643,12 +643,14 @@ public:
                                  (m_pTip && m_pTip->CanShowCandidateWindow(m_contextId, m_generation));
                 if (m_pCandWnd && canShowUI && m_pCandWnd->ShouldShowWindow(m_snapshot)) {
                     POINT pt{};
+                    HWND host = nullptr;
                     bool gotAnchor = false;
                     if (m_pTip) {
-                        gotAnchor = m_pTip->ResolveAnchorPointForContext(m_pContext, ec, pRange, true, &pt);
+                        gotAnchor = m_pTip->ResolveAnchorPointForContext(m_pContext, ec, pRange, true, &pt, &host);
                     } else {
                         ITfContextView* pView = nullptr;
                         if (SUCCEEDED(m_pContext->GetActiveView(&pView)) && pView) {
+                            if (FAILED(pView->GetWnd(&host)) || !host) host = GetFocus();
                             RECT rc{};
                             BOOL fClipped = FALSE;
                             if (SUCCEEDED(pView->GetTextExt(ec, pRange, &rc, &fClipped)) &&
@@ -660,7 +662,7 @@ public:
                         }
                     }
                     if (gotAnchor) {
-                        m_pCandWnd->Show(m_snapshot, pt);
+                        m_pCandWnd->Show(m_snapshot, pt, host);
                     } else {
                         hideOwnedWindow();
                     }
@@ -759,8 +761,9 @@ private:
                          (m_pTip && m_pTip->CanShowCandidateWindow(m_contextId, m_generation));
         if (m_pCandWnd && canShowUI && m_pCandWnd->ShouldShowWindow(m_snapshot)) {
             POINT pt{};
-            if (m_pTip->ResolveAnchorPointForContext(m_pContext, ec, nullptr, true, &pt)) {
-                m_pCandWnd->Show(m_snapshot, pt);
+            HWND host = nullptr;
+            if (m_pTip->ResolveAnchorPointForContext(m_pContext, ec, nullptr, true, &pt, &host)) {
+                m_pCandWnd->Show(m_snapshot, pt, host);
             } else {
                 m_pCandWnd->Hide();
             }

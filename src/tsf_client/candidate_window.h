@@ -88,7 +88,7 @@ public:
     ~CCandidateWindow();
 
     void Show(const std::vector<std::wstring>& candidates, POINT pt);
-    void Show(const CandidateDisplaySnapshot& snapshot, POINT pt);
+    void Show(const CandidateDisplaySnapshot& snapshot, POINT pt, HWND host = nullptr);
     void Hide();
     void Destroy();
 
@@ -183,7 +183,7 @@ public:
     static LONG GetClassRefCount();
 
 private:
-    bool EnsureWindow();
+    bool EnsureWindow(HWND owner);
     void LayoutAndShow(const CandidateDisplaySnapshot& snapshot, POINT anchorPt, UINT overrideDpi, const RECT* pSuggestedRect);
     void RelayoutCurrent();
     void InitDefaultPlugins();

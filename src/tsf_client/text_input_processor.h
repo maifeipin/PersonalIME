@@ -173,7 +173,7 @@ public:
     bool HasCompositionlessLease(uint64_t contextId, ITfContext* pContext) const;
     void ResetCompositionlessContext(uint64_t contextId, bool advanceEpoch, bool resetServer);
     void ResetAllCompositionlessContexts(bool resetServer);
-    bool ResolveAnchorPointForContext(ITfContext* pContext, TfEditCookie ec, ITfRange* pRange, bool hasValidEditCookie, POINT* outPt);
+    bool ResolveAnchorPointForContext(ITfContext* pContext, TfEditCookie ec, ITfRange* pRange, bool hasValidEditCookie, POINT* outPt, HWND* outHost = nullptr);
     void CacheContextAnchorPoint(uint64_t contextId, uint64_t epoch, uint64_t viewId, POINT pt);
 
     enum class PendingTerminationStatus {
