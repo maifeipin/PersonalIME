@@ -1,11 +1,119 @@
 #import "PersonalIMEInputController.h"
 
 #import "ImeBridge.h"
+#if defined(PERSONALIME_HEADLESS_TEST)
+#import <Cocoa/Cocoa.h>
+
+@protocol CandidatePanelDelegate
+- (void)candidatePanelDidSelectWithIndexOnPage:(NSInteger)indexOnPage;
+- (void)candidatePanelDidHoverWithIndexOnPage:(NSInteger)indexOnPage;
+- (void)candidatePanelDidPageWithDelta:(NSInteger)delta;
+- (void)candidatePanelDidOpenSettings;
+@end
+
+@interface CandidatePanelController : NSObject
+@property (nonatomic, class, readonly, strong) CandidatePanelController *shared;
+@property (nonatomic, weak) id<CandidatePanelDelegate> delegate;
+- (void)showCandidates:(NSArray<NSString *> *)candidates
+          reverseCodes:(NSArray<NSString *> *)reverseCodes
+              isPinned:(NSArray<NSNumber *> *)isPinned
+         selectedIndex:(NSInteger)selectedIndex
+                  page:(NSInteger)page
+            totalPages:(NSInteger)totalPages
+               atPoint:(CGPoint)point;
+- (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages;
+- (void)hidePanel;
+@end
+
+@implementation CandidatePanelController
++ (CandidatePanelController *)shared {
+    static CandidatePanelController *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ inst = [[CandidatePanelController alloc] init]; });
+    return inst;
+}
+- (void)showCandidates:(NSArray<NSString *> *)candidates
+          reverseCodes:(NSArray<NSString *> *)reverseCodes
+              isPinned:(NSArray<NSNumber *> *)isPinned
+         selectedIndex:(NSInteger)selectedIndex
+                  page:(NSInteger)page
+            totalPages:(NSInteger)totalPages
+               atPoint:(CGPoint)point {}
+- (void)updateSelection:(NSInteger)index page:(NSInteger)page totalPages:(NSInteger)totalPages {}
+- (void)hidePanel {}
+@end
+
+@protocol SettingsDataSource
+- (NSString *)getPrimaryScheme;
+- (void)setPrimaryScheme:(NSString *)scheme;
+- (NSString *)getShuangpinLayout;
+- (void)setShuangpinLayout:(NSString *)layout;
+- (BOOL)getMixedInputEnabled;
+- (void)setMixedInputEnabled:(BOOL)enabled;
+- (NSInteger)getPageSize;
+- (void)setPageSize:(NSInteger)size;
+- (NSInteger)getFallbackThreshold;
+- (void)setFallbackThreshold:(NSInteger)threshold;
+- (BOOL)getFrequencyEnabled;
+- (void)setFrequencyEnabled:(BOOL)enabled;
+- (BOOL)getLearningEnabled;
+- (void)setLearningEnabled:(BOOL)enabled;
+- (NSDictionary<NSString *, NSNumber *> *)getStatistics;
+- (BOOL)resetLearningStats;
+- (NSString *)exportDataTo:(NSString *)path;
+- (NSString *)importDataFrom:(NSString *)path replace:(BOOL)replace;
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)allUserEntries;
+- (NSString *)addUserEntryWithText:(NSString *)text scheme:(NSString *)scheme code:(NSString *)code;
+- (BOOL)deleteUserEntryWithId:(NSString *)entryId;
+@end
+
+@interface SettingsWindowController : NSObject
+@property (nonatomic, class, readonly, strong) SettingsWindowController *shared;
+@property (nonatomic, weak) id<SettingsDataSource> dataSource;
+- (void)show;
+@end
+
+@implementation SettingsWindowController
++ (SettingsWindowController *)shared {
+    static SettingsWindowController *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ inst = [[SettingsWindowController alloc] init]; });
+    return inst;
+}
+- (void)show {}
+@end
+#else
 #import "PersonalIME-Swift.h"
+#endif
 
 #include <algorithm>
 
 static const NSUInteger kMaxCompositionLength = 32;
+
+static BOOL IsVNumberComposition(NSString *comp) {
+    if (comp.length == 0) {
+        return NO;
+    }
+    unichar first = [comp characterAtIndex:0];
+    if (first != 'v' && first != 'V') {
+        return NO;
+    }
+    NSInteger dotCount = 0;
+    for (NSUInteger i = 1; i < comp.length; ++i) {
+        unichar c = [comp characterAtIndex:i];
+        if (c >= '0' && c <= '9') {
+            continue;
+        } else if (c == '.') {
+            dotCount++;
+            if (dotCount > 1) {
+                return NO;
+            }
+        } else {
+            return NO;
+        }
+    }
+    return YES;
+}
 
 @interface PersonalIMEInputController () <CandidatePanelDelegate, SettingsDataSource> {
     NSString *_composition;
@@ -22,7 +130,11 @@ static const NSUInteger kMaxCompositionLength = 32;
 - (instancetype)initWithServer:(IMKServer *)server
                       delegate:(id)delegate
                         client:(id)inputClient {
+#if defined(PERSONALIME_HEADLESS_TEST)
+    self = server ? [super initWithServer:server delegate:delegate client:inputClient] : [super init];
+#else
     self = [super initWithServer:server delegate:delegate client:inputClient];
+#endif
     if (self) {
         _composition = @"";
         _candidates = @[];
@@ -105,6 +217,19 @@ static const NSUInteger kMaxCompositionLength = 32;
         return NO;
     }
 
+    // Financial v-number macro composition (e.g. v12345 or v12345.67):
+    // Digits 0-9 and a single decimal point extend composition instead of selecting candidates or flushing punctuation.
+    if (string.length == 1 && IsVNumberComposition(_composition)) {
+        if (ch >= '0' && ch <= '9') {
+            [self appendCharacter:string client:client];
+            return YES;
+        }
+        if (ch == '.' && _composition.length >= 2 && [_composition rangeOfString:@"."].location == NSNotFound) {
+            [self appendCharacter:@"." client:client];
+            return YES;
+        }
+    }
+
     // Digits 1-9 select candidate directly on current page
     if (ch >= '1' && ch <= '9') {
         NSInteger indexOnPage = (NSInteger)(ch - '1');
@@ -128,6 +253,9 @@ static const NSUInteger kMaxCompositionLength = 32;
 - (BOOL)didCommandBySelector:(SEL)aSelector client:(id)sender {
     _currentClient = (id<IMKTextInput>)sender;
     if (_composition.length == 0) {
+#if defined(PERSONALIME_HEADLESS_TEST)
+        if ([self server] == nil) return NO;
+#endif
         return [super didCommandBySelector:aSelector client:sender];
     }
 
@@ -161,6 +289,9 @@ static const NSUInteger kMaxCompositionLength = 32;
         [self moveSelectionBy:-1 client:sender];
         return YES;
     }
+#if defined(PERSONALIME_HEADLESS_TEST)
+    if ([self server] == nil) return NO;
+#endif
     return [super didCommandBySelector:aSelector client:sender];
 }
 
@@ -351,6 +482,9 @@ static const NSUInteger kMaxCompositionLength = 32;
 #pragma mark - Caret Geometry
 
 - (CGPoint)caretPointForClient:(id<IMKTextInput>)sender {
+#if defined(PERSONALIME_HEADLESS_TEST)
+    return NSZeroPoint;
+#endif
     NSRect lineRect = NSZeroRect;
     NSRange selected = [sender selectedRange];
     NSUInteger index = (selected.location == NSNotFound) ? 0 : selected.location;

@@ -1,7 +1,54 @@
 #import <Foundation/Foundation.h>
+#import <InputMethodKit/InputMethodKit.h>
 #import "../src/mac_client/ImeBridge.h"
+#import "../src/mac_client/PersonalIMEInputController.h"
 #include <iostream>
 #include <cstdlib>
+
+@interface MockMacTextInputClient : NSObject
+@property (nonatomic, copy) NSString *markedText;
+@property (nonatomic, strong) NSMutableString *committedBuffer;
+- (void)reset;
+@end
+
+@implementation MockMacTextInputClient
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _markedText = @"";
+        _committedBuffer = [NSMutableString string];
+    }
+    return self;
+}
+- (void)reset {
+    _markedText = @"";
+    [_committedBuffer setString:@""];
+}
+- (void)setMarkedText:(id)string selectionRange:(NSRange)selectionRange replacementRange:(NSRange)replacementRange {
+    if ([string isKindOfClass:[NSAttributedString class]]) {
+        _markedText = [(NSAttributedString *)string string];
+    } else if ([string isKindOfClass:[NSString class]]) {
+        _markedText = (NSString *)string;
+    } else {
+        _markedText = @"";
+    }
+}
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    NSString *plain = [string isKindOfClass:[NSAttributedString class]]
+        ? [(NSAttributedString *)string string]
+        : (NSString *)string;
+    if (plain.length > 0) {
+        [_committedBuffer appendString:plain];
+    }
+}
+- (NSRange)selectedRange {
+    return NSMakeRange(_committedBuffer.length, 0);
+}
+- (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)lineRect {
+    if (lineRect) *lineRect = NSZeroRect;
+    return @{};
+}
+@end
 
 #define TEST_ASSERT(expr) \
     do { \
@@ -49,14 +96,91 @@ int main(int argc, const char * argv[]) {
         TEST_ASSERT(pinyinUnderWubi.count > 0);
         std::cout << "[PASS] Waterfall recall verified ('zhongwen' returned " << pinyinUnderWubi.count << " candidates)" << std::endl;
 
-        // 4. Smart macros: "date", "sj" (time)
+        // 4. Smart macros: "date", "sj" (time) placed right after normal top candidate
         NSArray<ImeCandidate *> *macroCands = [bridge queryCoordinatorWithCode:@"date"];
-        TEST_ASSERT(macroCands.count > 0);
-        std::cout << "[PASS] Smart dynamic macro verified ('date' -> '" << [macroCands[0].text UTF8String] << "')" << std::endl;
+        TEST_ASSERT(macroCands.count > 1);
+        TEST_ASSERT([macroCands[1].text containsString:@"年"]);
+        std::cout << "[PASS] Smart dynamic macro verified ('date' -> #1 '" << [macroCands[0].text UTF8String]
+                  << "', #2 '" << [macroCands[1].text UTF8String] << "')" << std::endl;
 
-        // 5. Commit candidate
-        TEST_ASSERT([bridge commitCandidateAtIndex:0]);
-        std::cout << "[PASS] commitCandidateAtIndex verified" << std::endl;
+        NSArray<ImeCandidate *> *sjCands = [bridge queryCoordinatorWithCode:@"sj"];
+        TEST_ASSERT(sjCands.count > 1);
+        TEST_ASSERT([sjCands[0].text isEqualToString:@"查"]);
+        TEST_ASSERT([sjCands[1].text containsString:@":"]);
+        std::cout << "[PASS] Smart dynamic macro verified ('sj' -> #1 '" << [sjCands[0].text UTF8String]
+                  << "', #2 '" << [sjCands[1].text UTF8String] << "')" << std::endl;
+
+        // 5. Commit 2nd-place macro candidate & verify it does not learn/promote ahead of normal primary candidate
+        TEST_ASSERT([bridge commitCandidateAtIndex:1]);
+        NSArray<ImeCandidate *> *sjAfterMacroCommit = [bridge queryCoordinatorWithCode:@"sj"];
+        TEST_ASSERT(sjAfterMacroCommit.count > 1);
+        TEST_ASSERT([sjAfterMacroCommit[0].text isEqualToString:@"查"]);
+        TEST_ASSERT([sjAfterMacroCommit[1].text containsString:@":"]);
+        std::cout << "[PASS] 2nd-place macro commit verified (no frequency promotion over primary '查')" << std::endl;
+
+        // 5b. Pinned user candidate coexistence: pinned stays #1, macro stays #2
+        NSString *pinnedSjId = [bridge addUserEntryWithText:@"置顶测试词" scheme:@"wubi" code:@"sj"];
+        TEST_ASSERT(pinnedSjId.length > 0);
+        TEST_ASSERT([bridge pinCandidateWithScheme:@"wubi" code:@"sj" entryId:pinnedSjId rank:1]);
+        NSArray<ImeCandidate *> *sjWithPin = [bridge queryCoordinatorWithCode:@"sj"];
+        TEST_ASSERT(sjWithPin.count > 2);
+        TEST_ASSERT([sjWithPin[0].text isEqualToString:@"置顶测试词"] && sjWithPin[0].isPinned);
+        TEST_ASSERT([sjWithPin[1].text containsString:@":"]);
+        TEST_ASSERT([bridge unpinCandidateWithScheme:@"wubi" code:@"sj" entryId:pinnedSjId]);
+        TEST_ASSERT([bridge deleteUserEntryWithId:pinnedSjId]);
+        std::cout << "[PASS] Pinned candidate + 2nd-place macro coexistence verified" << std::endl;
+
+        // 5c. Mixed input disabled: macro ordering under pure Wubi and pure Pinyin
+        [bridge setMixedInputEnabled:NO];
+        TEST_ASSERT([bridge mixedInputEnabled] == NO);
+        NSArray<ImeCandidate *> *pureWubiSj = [bridge queryCoordinatorWithCode:@"sj"];
+        TEST_ASSERT(pureWubiSj.count > 1);
+        TEST_ASSERT([pureWubiSj[0].text isEqualToString:@"查"]);
+        TEST_ASSERT([pureWubiSj[1].text containsString:@":"]);
+        NSArray<ImeCandidate *> *pureWubiDate = [bridge queryCoordinatorWithCode:@"date"];
+        TEST_ASSERT(pureWubiDate.count > 0);
+        TEST_ASSERT([pureWubiDate[0].text containsString:@"年"]);
+        [bridge setMixedInputEnabled:YES];
+        std::cout << "[PASS] Mixed-input disabled macro ordering verified" << std::endl;
+
+        // 5d. Real PersonalIMEInputController keystroke tests for v+number macros & normal digit selection
+        MockMacTextInputClient *mockClient = [[MockMacTextInputClient alloc] init];
+        PersonalIMEInputController *controller = [[PersonalIMEInputController alloc] initWithServer:nil
+                                                                                           delegate:nil
+                                                                                             client:mockClient];
+        // Keystroke sequence: v -> 1 -> 2 -> 3 -> 4 -> 5 -> Space
+        for (NSString *key in @[@"v", @"1", @"2", @"3", @"4", @"5"]) {
+            TEST_ASSERT([controller inputText:key client:mockClient] == YES);
+            TEST_ASSERT(mockClient.committedBuffer.length == 0);
+        }
+        TEST_ASSERT([mockClient.markedText isEqualToString:@"v12345"]);
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        TEST_ASSERT([mockClient.markedText isEqualToString:@""]);
+        TEST_ASSERT([mockClient.committedBuffer isEqualToString:@"壹万贰仟叁佰肆拾伍元整"]);
+        std::cout << "[PASS] macOS keystroke input 'v12345' + Space committed '壹万贰仟叁佰肆拾伍元整'" << std::endl;
+
+        // Keystroke sequence with '0', decimal '.', arrow down to 2nd candidate, and Space: v100.56
+        [mockClient reset];
+        for (NSString *key in @[@"v", @"1", @"0", @"0", @".", @"5", @"6"]) {
+            TEST_ASSERT([controller inputText:key client:mockClient] == YES);
+            TEST_ASSERT(mockClient.committedBuffer.length == 0);
+        }
+        TEST_ASSERT([mockClient.markedText isEqualToString:@"v100.56"]);
+        TEST_ASSERT([controller didCommandBySelector:@selector(moveDown:) client:mockClient] == YES);
+        TEST_ASSERT([controller inputText:@" " client:mockClient] == YES);
+        TEST_ASSERT([mockClient.committedBuffer isEqualToString:@"壹佰点伍陆"]);
+        std::cout << "[PASS] macOS keystroke input 'v100.56' + Down + Space committed '壹佰点伍陆'" << std::endl;
+
+        // Normal digit selection outside v+number mode: 's' -> 'j' -> '2' commits 2nd candidate (time macro)
+        [mockClient reset];
+        TEST_ASSERT([controller inputText:@"s" client:mockClient] == YES);
+        TEST_ASSERT([controller inputText:@"j" client:mockClient] == YES);
+        TEST_ASSERT([mockClient.markedText isEqualToString:@"sj"]);
+        TEST_ASSERT([controller inputText:@"2" client:mockClient] == YES);
+        TEST_ASSERT([mockClient.markedText isEqualToString:@""]);
+        TEST_ASSERT([mockClient.committedBuffer containsString:@":"]);
+        std::cout << "[PASS] macOS keystroke input 'sj' + '2' committed time macro '"
+                  << [mockClient.committedBuffer UTF8String] << "'" << std::endl;
 
         // 6. Policy switching
         [bridge setPrimaryScheme:@"pinyin"];

@@ -257,8 +257,10 @@ if (APPLE)
     add_executable(test_mac_bridge
         tests/test_mac_bridge.mm
         src/mac_client/ImeBridge.mm
+        src/mac_client/PersonalIMEInputController.mm
     )
     target_compile_options(test_mac_bridge PRIVATE -fobjc-arc)
+    target_compile_definitions(test_mac_bridge PRIVATE PERSONALIME_HEADLESS_TEST=1)
     target_include_directories(test_mac_bridge PRIVATE
         src
         src/mac_client
@@ -267,6 +269,8 @@ if (APPLE)
         ime-core
         sqlite3
         "-framework Foundation"
+        "-framework Cocoa"
+        "-framework InputMethodKit"
     )
 
     execute_process(
