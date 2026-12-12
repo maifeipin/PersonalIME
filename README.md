@@ -13,10 +13,11 @@
 
 ## 下载与版本发布
 
-日常使用请下载[最新正式版](https://github.com/maifeipin/PersonalIME/releases/latest)。想提前试用新功能，可在[全部版本](https://github.com/maifeipin/PersonalIME/releases)中选择标有 Pre-release 的 RC 版。
+[下载最新正式版](https://github.com/maifeipin/PersonalIME/releases/latest) · [查看历史版本](https://github.com/maifeipin/PersonalIME/releases)
 
-- 推送到 `main` 后，CI 根据最新正式版递增补丁号。以 `v1.1.7` 为例，后续候选版依次为 `v1.1.8-rc.1`、`v1.1.8-rc.2`。Windows 和 macOS 的测试、打包与校验都通过后才会发布。
-- 确认稳定后，维护者可在已验证的提交上推送正式标签（如 `v1.1.8`），或手动运行 CI 并填写正式版本号。手动运行时留空会自动计算 RC 版本。只有正式版会更新 Latest。
+推送到 `main` 后，CI 在最新正式版的基础上将补丁号加一，例如从 `v1.1.7` 升至 `v1.1.8`。Windows 和 macOS 的测试、打包与校验全部通过后，CI 自动发布正式版并更新 Latest。重新运行同一提交的发布任务会沿用已发布的版本号。
+
+需要指定版本时，维护者可推送 `vX.Y.Z` 标签，或手动运行 CI 并填写 `X.Y.Z`。工作流只接受正式版本号。
 
 ## 💡 产品立意：为什么叫“人人”？
 

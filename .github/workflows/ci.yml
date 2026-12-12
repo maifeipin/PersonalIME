@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Leave blank for next RC, or enter a version (e.g. 1.1.8 for a stable release)'
+        description: 'Leave blank to increment the latest stable patch, or enter X.Y.Z'
         required: false
         default: ''
 
@@ -144,7 +144,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
-      prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -233,8 +232,8 @@ jobs:
       - name: Create DMG and PKG
         run: |
           plist=build/PersonalIME.app/Contents/Info.plist
-          plutil -replace CFBundleShortVersionString -string "${RELEASE_VERSION%-rc.*}" "$plist"
-          plutil -replace CFBundleVersion -string "${RELEASE_VERSION/-rc./fc}" "$plist"
+          plutil -replace CFBundleShortVersionString -string "$RELEASE_VERSION" "$plist"
+          plutil -replace CFBundleVersion -string "$RELEASE_VERSION" "$plist"
           codesign --force --sign - build/PersonalIME.app
           codesign --verify build/PersonalIME.app
           mkdir -p out/release
@@ -291,8 +290,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           tag_name: v${{ env.RELEASE_VERSION }}
           name: "人人 (RenRen IME) v${{ env.RELEASE_VERSION }}"
-          prerelease: ${{ needs.version.outputs.prerelease }}
-          make_latest: ${{ needs.version.outputs.prerelease == 'true' && 'false' || 'true' }}
+          prerelease: false
+          make_latest: true
           fail_on_unmatched_files: true
           files: out/release/*
           body: |
