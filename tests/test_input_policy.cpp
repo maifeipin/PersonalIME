@@ -1271,12 +1271,13 @@ static void TestFallbackThresholdAndSecondaryReverseLookup(InputCoordinator& coo
 void TestDynamicSmartMacroExpansion(InputCoordinator& coordinator, EntryRepository& repo) {
     std::cout << "[TEST 22] Testing Stage 6 Dynamic Smart Macro Expansion (date, time/sj, week/xq, v-number)..." << std::endl;
 
-    // 1. Date macros: 'date' supported, 'rq' excluded (rq is reserved for high-frequency Wubi word '换')
+    // 1. Date macros: 'date' supported (placed after normal primary candidate), 'rq' excluded (reserved for Wubi '换')
     auto resDate = coordinator.Query("date");
     AssertCondition(resDate.status == CoordinatorStatus::Success, "Query 'date' succeeds");
-    AssertCondition(!resDate.candidates.empty(), "Query 'date' returns candidates");
-    AssertCondition(resDate.candidates[0].text.find(L"年") != std::wstring::npos, "Candidate 1 contains '年'");
-    AssertCondition(resDate.candidates[1].text.find(L"-") != std::wstring::npos, "Candidate 2 contains '-'");
+    AssertCondition(resDate.candidates.size() >= 3, "Query 'date' returns normal sentence candidate + macro candidates");
+    AssertCondition(resDate.candidates[0].entry_id.rfind("macro_", 0) != 0, "Query 'date' candidate 0 is normal primary candidate");
+    AssertCondition(resDate.candidates[1].text.find(L"年") != std::wstring::npos, "Query 'date' candidate 1 (after primary) contains '年'");
+    AssertCondition(resDate.candidates[2].text.find(L"-") != std::wstring::npos, "Query 'date' candidate 2 contains '-'");
 
     AssertCondition(!SmartMacroProcessor::IsMacroQuery("rq"), "IsMacroQuery('rq') must be false (rq belongs to Wubi '换')");
     auto resRq = coordinator.Query("rq");
@@ -1289,27 +1290,37 @@ void TestDynamicSmartMacroExpansion(InputCoordinator& coordinator, EntryReposito
     // 2. Time macros: 'time' and 'sj'
     auto resTime = coordinator.Query("time");
     AssertCondition(resTime.status == CoordinatorStatus::Success, "Query 'time' succeeds");
-    AssertCondition(!resTime.candidates.empty(), "Query 'time' returns candidates");
-    AssertCondition(resTime.candidates[0].text.find(L":") != std::wstring::npos, "Query 'time' candidate 1 contains ':'");
+    AssertCondition(resTime.candidates.size() >= 2, "Query 'time' returns normal sentence candidate + macro candidates");
+    AssertCondition(resTime.candidates[0].entry_id.rfind("macro_", 0) != 0, "Query 'time' candidate 0 is normal primary candidate");
+    AssertCondition(resTime.candidates[1].text.find(L":") != std::wstring::npos, "Query 'time' candidate 1 (after primary) contains ':'");
 
     auto resSj = coordinator.Query("sj");
     AssertCondition(resSj.status == CoordinatorStatus::Success, "Query 'sj' succeeds");
-    AssertCondition(!resSj.candidates.empty(), "Query 'sj' returns candidates");
-    AssertCondition(resSj.candidates[0].text.find(L":") != std::wstring::npos, "Query 'sj' candidate 1 contains ':'");
+    AssertCondition(resSj.candidates.size() >= 2, "Query 'sj' returns normal top candidate + time macros");
+    AssertCondition(resSj.candidates[0].entry_id.rfind("macro_", 0) != 0, "Query 'sj' candidate 0 is normal top candidate");
+    AssertCondition(resSj.candidates[1].text.find(L":") != std::wstring::npos, "Query 'sj' candidate 1 (after primary) contains ':'");
 
-    // 3. Week macros: 'week' and 'xq'
+    // 3. Week macros: 'week' (no normal candidate -> starts at 0) and 'xq' (has normal Wubi candidate -> starts at 1)
     auto resWeek = coordinator.Query("week");
     AssertCondition(resWeek.status == CoordinatorStatus::Success, "Query 'week' succeeds");
     AssertCondition(resWeek.candidates.size() >= 2, "Query 'week' returns at least 2 candidates");
     AssertCondition(resWeek.candidates[0].text.find(L"星期") != std::wstring::npos, "Candidate 0 contains '星期'");
     AssertCondition(resWeek.candidates[1].text.find(L"周") != std::wstring::npos, "Candidate 1 contains '周'");
 
-    // 4. Datetime macro: 'now'
+    auto resXq = coordinator.Query("xq");
+    AssertCondition(resXq.status == CoordinatorStatus::Success, "Query 'xq' succeeds");
+    AssertCondition(resXq.candidates.size() >= 3, "Query 'xq' returns normal top candidate + week macros");
+    AssertCondition(resXq.candidates[0].entry_id.rfind("macro_", 0) != 0, "Query 'xq' candidate 0 is normal top candidate");
+    AssertCondition(resXq.candidates[1].text.find(L"星期") != std::wstring::npos, "Query 'xq' candidate 1 contains '星期'");
+    AssertCondition(resXq.candidates[2].text.find(L"周") != std::wstring::npos, "Query 'xq' candidate 2 contains '周'");
+
+    // 4. Datetime macro: 'now' (has normal Wubi prefix candidates -> macro starts at 1)
     auto resNow = coordinator.Query("now");
     AssertCondition(resNow.status == CoordinatorStatus::Success, "Query 'now' succeeds");
-    AssertCondition(!resNow.candidates.empty(), "Query 'now' returns candidates");
-    AssertCondition(resNow.candidates[0].text.find(L":") != std::wstring::npos &&
-                    resNow.candidates[0].text.find(L"-") != std::wstring::npos, "Query 'now' candidate 0 has date and time");
+    AssertCondition(resNow.candidates.size() >= 2, "Query 'now' returns normal candidate + datetime macros");
+    AssertCondition(resNow.candidates[0].entry_id.rfind("macro_", 0) != 0, "Query 'now' candidate 0 is normal top candidate");
+    AssertCondition(resNow.candidates[1].text.find(L":") != std::wstring::npos &&
+                    resNow.candidates[1].text.find(L"-") != std::wstring::npos, "Query 'now' candidate 1 has date and time");
 
     // 5. Financial uppercase numbers: 'v12345'
     auto resV1 = coordinator.Query("v12345");
@@ -1372,6 +1383,93 @@ void TestDynamicSmartMacroExpansion(InputCoordinator& coordinator, EntryReposito
     // Conflicting payload replay rejected
     AssertCondition(!coordinator.CommitCandidate(tamperedCand, "event_macro_test", 10, 20),
                     "Conflicting payload replay against Recorded terminal event is rejected");
+
+    // 9. Pinned candidate coexistence: user-pinned candidate stays at #0, macro still stays at #1
+    std::string pinnedSjId = repo.AddEntry(L"专属置顶词", {{InputScheme::Wubi86, "sj"}});
+    AssertCondition(coordinator.SetPinPreference(InputScheme::Wubi86, "sj", pinnedSjId, true, 1),
+                    "Pin custom candidate under Wubi 'sj'");
+    auto resSjPinned = coordinator.Query("sj");
+    AssertCondition(resSjPinned.candidates.size() >= 3, "Pinned 'sj' query returns pinned + macros + normal words");
+    AssertCondition(resSjPinned.candidates[0].text == L"专属置顶词" && resSjPinned.candidates[0].is_pinned,
+                    "User-pinned candidate stays at index 0 ahead of macro");
+    AssertCondition(resSjPinned.candidates[1].entry_id.rfind("macro_sj_", 0) == 0 &&
+                    resSjPinned.candidates[1].text.find(L":") != std::wstring::npos,
+                    "Time macro remains at index 1 when user-pinned candidate exists");
+    AssertCondition(coordinator.UnpinPreference(InputScheme::Wubi86, "sj", pinnedSjId), "Unpin custom 'sj' entry");
+    AssertCondition(repo.DeleteEntry(pinnedSjId), "Clean up custom 'sj' entry");
+
+    // 10. Selecting 2nd-place macro candidate commits transiently without frequency learning or promoting to #0
+    auto resSjBeforeCommit = coordinator.Query("sj");
+    AssertCondition(resSjBeforeCommit.candidates.size() >= 2, "Query 'sj' before macro commit has >= 2 candidates");
+    const Candidate secondPlaceMacro = resSjBeforeCommit.candidates[1];
+    AssertCondition(secondPlaceMacro.entry_id.rfind("macro_sj_", 0) == 0, "Index 1 of 'sj' is time macro");
+
+    EntryRepository::PendingCommitRecord sjMacroPending{};
+    sjMacroPending.event_id = "event_sj_second_macro";
+    sjMacroPending.session_id = 11;
+    sjMacroPending.context_id = 21;
+    sjMacroPending.scheme = secondPlaceMacro.scheme;
+    sjMacroPending.query_code = secondPlaceMacro.raw_code;
+    sjMacroPending.entry_id = secondPlaceMacro.entry_id;
+    sjMacroPending.text = secondPlaceMacro.text;
+    AssertCondition(repo.SavePendingCommit(sjMacroPending), "SavePendingCommit for 2nd-place 'sj' macro succeeds");
+    AssertCondition(coordinator.CommitCandidate(secondPlaceMacro, "event_sj_second_macro", 11, 21),
+                    "Committing 2nd-place 'sj' macro succeeds");
+    AssertCondition(!repo.GetStat(secondPlaceMacro.scheme, "sj", secondPlaceMacro.entry_id).has_value(),
+                    "Macro candidate must NOT record frequency learning stats");
+    auto resSjAfterCommit = coordinator.Query("sj");
+    AssertCondition(resSjAfterCommit.candidates[0].entry_id.rfind("macro_", 0) != 0 &&
+                    resSjAfterCommit.candidates[1].entry_id.rfind("macro_sj_", 0) == 0,
+                    "After committing 2nd-place macro, normal top candidate stays at #0 and macro stays at #1");
+
+    // 11. Mixed input disabled: macro ordering across pure Wubi, pure Pinyin, and pure Shuangpin
+    InputPolicy savedPolicy = *coordinator.GetPolicySnapshot();
+    {
+        InputPolicy wubiOnly = savedPolicy;
+        wubiOnly.primary_method = InputScheme::Wubi86;
+        wubiOnly.mixed_input_enabled = false;
+        coordinator.SetPolicy(wubiOnly);
+
+        auto wbSj = coordinator.Query("sj");
+        AssertCondition(wbSj.candidates.size() >= 2 &&
+                        wbSj.candidates[0].entry_id.rfind("macro_", 0) != 0 &&
+                        wbSj.candidates[1].entry_id.rfind("macro_sj_", 0) == 0,
+                        "Pure Wubi (mixed off): 'sj' keeps Wubi top candidate at #0 and time macro at #1");
+
+        auto wbDate = coordinator.Query("date");
+        AssertCondition(!wbDate.candidates.empty() &&
+                        wbDate.candidates[0].entry_id.rfind("macro_date_", 0) == 0,
+                        "Pure Wubi (mixed off): 'date' has no Wubi match so date macro starts at #0");
+
+        InputPolicy pinyinOnly = savedPolicy;
+        pinyinOnly.primary_method = InputScheme::Pinyin;
+        pinyinOnly.mixed_input_enabled = false;
+        coordinator.SetPolicy(pinyinOnly);
+
+        auto pySj = coordinator.Query("sj");
+        AssertCondition(!pySj.candidates.empty() &&
+                        pySj.candidates[0].entry_id.rfind("macro_sj_", 0) == 0,
+                        "Pure Pinyin (mixed off): 'sj' has no Pinyin match so time macro starts at #0");
+
+        auto pyDate = coordinator.Query("date");
+        AssertCondition(pyDate.candidates.size() >= 2 &&
+                        pyDate.candidates[0].entry_id.rfind("macro_", 0) != 0 &&
+                        pyDate.candidates[1].entry_id.rfind("macro_date_", 0) == 0,
+                        "Pure Pinyin (mixed off): 'date' keeps sentence candidate at #0 and date macro at #1");
+
+        InputPolicy spOnly = savedPolicy;
+        spOnly.primary_method = InputScheme::Shuangpin;
+        spOnly.shuangpin_layout = ShuangpinLayout::Natural;
+        spOnly.mixed_input_enabled = false;
+        coordinator.SetPolicy(spOnly);
+
+        auto spSj = coordinator.Query("sj"); // Natural Shuangpin 'sj' -> 'san'
+        AssertCondition(spSj.candidates.size() >= 2 &&
+                        spSj.candidates[0].entry_id.rfind("macro_", 0) != 0 &&
+                        spSj.candidates[1].entry_id.rfind("macro_sj_", 0) == 0,
+                        "Pure Shuangpin (mixed off): 'sj' keeps Shuangpin top candidate at #0 and time macro at #1");
+    }
+    coordinator.SetPolicy(savedPolicy);
 
     std::cout << "  [PASS] Stage 6 Dynamic Smart Macro Expansion verified!" << std::endl;
 }

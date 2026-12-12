@@ -824,6 +824,22 @@ bool InputCoordinator::IsEntryValidForScope(InputScheme scheme,
     return false;
 }
 
+static bool InsertDynamicMacrosAfterPrimary(const std::string& rawCode,
+                                            std::vector<Candidate>& candidates) {
+    if (!SmartMacroProcessor::IsMacroQuery(rawCode)) {
+        return false;
+    }
+    auto macroCands = SmartMacroProcessor::ExpandMacro(rawCode);
+    if (macroCands.empty()) {
+        return false;
+    }
+    auto insertPos = candidates.empty()
+        ? candidates.begin()
+        : (candidates.begin() + 1);
+    candidates.insert(insertPos, macroCands.begin(), macroCands.end());
+    return true;
+}
+
 CoordinatorQueryResult
 InputCoordinator::Query(const std::string& rawCode,
                        std::shared_ptr<const InputPolicy> policySnapshot,
@@ -845,16 +861,12 @@ InputCoordinator::Query(const std::string& rawCode,
     // Resolve input methods
     auto methods = ResolveInputMethods(rawCode, *policySnapshot);
     if (methods.empty()) {
-        if (SmartMacroProcessor::IsMacroQuery(rawCode)) {
-            auto macroCands = SmartMacroProcessor::ExpandMacro(rawCode);
-            if (!macroCands.empty()) {
-                result.candidates = std::move(macroCands);
-                result.status = CoordinatorStatus::Success;
-                result.active_dict_id = DICT_ID_CUSTOM;
-                result.current_dict_index = 0;
-                result.total_enabled_dicts = static_cast<int>(policySnapshot->GetEnabledDictionaryOrder().size());
-                return result;
-            }
+        if (InsertDynamicMacrosAfterPrimary(rawCode, result.candidates)) {
+            result.status = CoordinatorStatus::Success;
+            result.active_dict_id = DICT_ID_CUSTOM;
+            result.current_dict_index = 0;
+            result.total_enabled_dicts = static_cast<int>(policySnapshot->GetEnabledDictionaryOrder().size());
+            return result;
         }
 
         if (rawCode.length() > MAX_SHUANGPIN_INPUT_LENGTH) {
@@ -1062,17 +1074,6 @@ InputCoordinator::Query(const std::string& rawCode,
         }
 
         if (chosenCandidates.empty()) {
-            if (SmartMacroProcessor::IsMacroQuery(rawCode)) {
-                auto macroCands = SmartMacroProcessor::ExpandMacro(rawCode);
-                if (!macroCands.empty()) {
-                    result.candidates = std::move(macroCands);
-                    result.status = CoordinatorStatus::Success;
-                    result.active_dict_id = DICT_ID_CUSTOM;
-                    result.current_dict_index = 0;
-                    return result;
-                }
-            }
-
             // Continuous sentence decode if input has >= 2 syllables
             bool canUseBuiltinPinyin = std::find(searchDicts.begin(), searchDicts.end(), DICT_ID_BUILTIN_PINYIN) != searchDicts.end();
             bool canUseCustom = std::find(searchDicts.begin(), searchDicts.end(), DICT_ID_CUSTOM) != searchDicts.end();
@@ -1117,10 +1118,24 @@ InputCoordinator::Query(const std::string& rawCode,
                                     break;
                                 }
                             }
-                            return result;
+                            break;
                         }
                     }
                 }
+            }
+
+            bool hadNormalCandidates = !result.candidates.empty();
+            if (InsertDynamicMacrosAfterPrimary(rawCode, result.candidates)) {
+                result.status = CoordinatorStatus::Success;
+                if (!hadNormalCandidates) {
+                    result.active_dict_id = DICT_ID_CUSTOM;
+                    result.current_dict_index = 0;
+                }
+                return result;
+            }
+
+            if (!result.candidates.empty()) {
+                return result;
             }
 
             if (result.is_truncated) {
@@ -1253,13 +1268,9 @@ InputCoordinator::Query(const std::string& rawCode,
             }
         }
 
-        // Smart Dynamic Macros Expansion (e.g. date, time, sj, week, xq, v12345)
-        if (SmartMacroProcessor::IsMacroQuery(rawCode)) {
-            auto macroCands = SmartMacroProcessor::ExpandMacro(rawCode);
-            if (!macroCands.empty()) {
-                result.candidates.insert(result.candidates.begin(), macroCands.begin(), macroCands.end());
-            }
-        }
+        // Smart Dynamic Macros Expansion (e.g. date, time, sj, week, xq, now, v12345)
+        // Placed right after the normal top candidate when normal candidates exist.
+        InsertDynamicMacrosAfterPrimary(rawCode, result.candidates);
 
         result.status = result.candidates.empty() ? CoordinatorStatus::NoCandidates : CoordinatorStatus::Success;
 
