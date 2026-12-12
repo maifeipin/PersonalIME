@@ -87,9 +87,13 @@ $cli = Join-Path $resolvedBuildDir "Release\ime-cli.exe"
 
 if (-not $ReuseExistingBinaries) {
     Write-Host "[2/4] Building C++ native binaries from current source..." -ForegroundColor Cyan
-    & (Join-Path $ScriptRoot "build.ps1") -BuildDir $BuildDir
+    & (Join-Path $ScriptRoot "build.ps1") -BuildDir $BuildDir -Version $Version
 } else {
     Write-Host "[2/4] Reusing existing binaries as requested (-ReuseExistingBinaries)." -ForegroundColor Yellow
+    $cache = Join-Path $resolvedBuildDir "CMakeCache.txt"
+    if (-not ((Get-Content -LiteralPath $cache) -ccontains "PERSONALIME_VERSION:STRING=$Version")) {
+        throw "Service build version does not match $Version. Rebuild without -ReuseExistingBinaries."
+    }
 }
 
 # Strict post-build verification of all required native artifacts

@@ -1,6 +1,7 @@
 param(
     [switch]$RunTests,
-    [string]$BuildDir = $env:PERSONALIME_BUILD_DIR
+    [string]$BuildDir = $env:PERSONALIME_BUILD_DIR,
+    [string]$Version = $env:RELEASE_VERSION
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +30,7 @@ $resolvedBuildDir = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir }
 
 Write-Host "==> Configuring CMake (x64 Release with /MT)..." -ForegroundColor Cyan
 Write-Host "    Build Directory: $resolvedBuildDir" -ForegroundColor Cyan
-& $cmakePath -S $projectRoot -B $resolvedBuildDir -A x64
+& $cmakePath -S $projectRoot -B $resolvedBuildDir -A x64 "-DPERSONALIME_VERSION:STRING=$Version"
 if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed with exit code $LASTEXITCODE"
 }

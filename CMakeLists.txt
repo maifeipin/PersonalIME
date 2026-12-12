@@ -105,10 +105,17 @@ target_link_libraries(PersonalIME PRIVATE
 )
 
 # 2. Local IME Background Service
+set(PERSONALIME_VERSION "$ENV{RELEASE_VERSION}" CACHE STRING "Windows package version")
+if(PERSONALIME_VERSION STREQUAL "")
+    set(PERSONALIME_VERSION "0.0.0-dev")
+elseif(NOT PERSONALIME_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]+)?$")
+    message(FATAL_ERROR "Invalid PERSONALIME_VERSION")
+endif()
 add_executable(ime-service
     src/ime_service/main.cpp
     src/ime_service/admin_server.cpp
 )
+target_compile_definitions(ime-service PRIVATE PERSONALIME_VERSION="${PERSONALIME_VERSION}")
 
 if (MSVC)
     set_target_properties(ime-service PROPERTIES
@@ -235,6 +242,7 @@ add_executable(test_admin_ipc
     src/ime_service/admin_server.cpp
 )
 target_link_libraries(test_admin_ipc PRIVATE ime-core sqlite3 advapi32 user32)
+target_compile_definitions(test_admin_ipc PRIVATE PERSONALIME_VERSION="${PERSONALIME_VERSION}")
 endif()
 
 # --- macOS Input Method App (src/mac_client) ---

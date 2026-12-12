@@ -604,7 +604,7 @@ std::string AdminServer::HandleRequest(const std::string& requestJson, uint32_t 
         // 1. GetStatus
         if (action == "GetStatus" || action == "status" || action == "get_status") {
             nlohmann::json data;
-            data["service_version"] = "1.0.0";
+            data["service_version"] = PERSONALIME_VERSION;
             data["protocol_version"] = static_cast<int>(ADMIN_PROTOCOL_VERSION_1);
             data["process_id"] = static_cast<uint32_t>(GetCurrentProcessId());
             auto p = m_engine.GetPolicy();

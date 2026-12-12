@@ -193,7 +193,7 @@ static void TestGoldenFrameAndHeader(AdminServer& server, const std::wstring& pi
 
     auto j = nlohmann::json::parse(respPayload);
     AssertCondition(j.value("success", false) == true, "Golden frame GetStatus executed successfully");
-    AssertCondition(j.contains("data") && j["data"].contains("service_version"), "Response contains data.service_version");
+    AssertCondition(j.at("data").at("service_version") == PERSONALIME_VERSION, "GetStatus matches the service build version");
 
     client.Disconnect();
     std::cout << "  [PASS] Golden frame byte-for-byte protocol validation verified!" << std::endl;
