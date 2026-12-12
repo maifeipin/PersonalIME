@@ -10,12 +10,17 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release Version (e.g. 1.0.0-rc.2)'
+        description: 'Leave blank for next RC, or enter a version (e.g. 1.1.8 for a stable release)'
         required: false
         default: ''
 
 permissions:
-  contents: write
+  contents: read
+
+# Keep version resolution and publication in the same serial run.
+concurrency:
+  group: release-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && 'publish' || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build-and-test:
@@ -133,35 +138,32 @@ jobs:
             build/dist/SHA256SUMS-macOS.txt
           retention-days: 14
 
-  package-and-release:
-    name: Package Windows Installer & Publish Release
-    needs: build-and-test
-    runs-on: windows-latest
-    # Only package on push to main, tag push, or manual workflow_dispatch
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-
+  version:
+    name: Resolve release version
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -B -m unittest discover -s tests -p test_release_version.py
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: python3 scripts/release_version.py
 
-      - name: Determine Release Version
-        id: get_version
-        shell: powershell
-        run: |
-          $ver = ""
-          if ("${{ github.event.inputs.version }}" -ne "") {
-            $ver = "${{ github.event.inputs.version }}"
-          } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
-            $ver = "${{ github.ref_name }}".TrimStart('v')
-          } else {
-            # Nightly / main build version with commit SHA
-            $shortSha = "${{ github.sha }}".Substring(0, 7)
-            $dateStr = Get-Date -Format "yyyyMMdd"
-            $ver = "1.0.0-ci.$dateStr.$shortSha"
-          }
-          Write-Host "Resolved Target Version: $ver" -ForegroundColor Green
-          "RELEASE_VERSION=$ver" >> $env:GITHUB_ENV
-          "version=$ver" >> $env:GITHUB_OUTPUT
+  package-windows:
+    name: Package windows
+    needs: [version, build-and-test]
+    runs-on: windows-latest
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
@@ -206,94 +208,14 @@ jobs:
             out/release/SHA256SUMS.txt
           retention-days: 30
 
-      - name: Publish or Update GitHub Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        with:
-          draft: false
-          prerelease: false
-          make_latest: true
-          name: "人人 (RenRen IME) v${{ env.RELEASE_VERSION }}"
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}
-          files: |
-            out/release/PersonalIME-Setup-x64.exe
-            out/release/PersonalIME-v${{ env.RELEASE_VERSION }}-portable-x64.zip
-            out/release/SHA256SUMS.txt
-          body: |
-            ## 人人 (RenRen IME) 跨平台发行版 v${{ env.RELEASE_VERSION }}
-            
-            > **让每个人都能拥有属于自己的输入法，做那个越来越懂你的输入伙伴。**
-            
-            ### 产物清单与直接下载 (Artifacts & Direct Downloads)
-            
-            #### 🪟 Windows (x64)
-            - 📦 **标准安装向导 (推荐)**: [PersonalIME-Setup-x64.exe](https://github.com/maifeipin/PersonalIME/releases/download/${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}/PersonalIME-Setup-x64.exe)
-            - 🗜️ **绿色便携包 (解压即用免安装)**: [PersonalIME-v${{ env.RELEASE_VERSION }}-portable-x64.zip](https://github.com/maifeipin/PersonalIME/releases/download/${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}/PersonalIME-v${{ env.RELEASE_VERSION }}-portable-x64.zip)
-            - 📄 **Windows 哈希校验和**: [SHA256SUMS.txt](https://github.com/maifeipin/PersonalIME/releases/download/${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}/SHA256SUMS.txt)
-            
-            #### 🍏 macOS (Universal: Apple Silicon arm64 + Intel x86_64)
-            - 🍏 **DMG 镜像安装包 (推荐拖拽安装)**: [PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg](https://github.com/maifeipin/PersonalIME/releases/download/${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}/PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg)
-            - 📦 **PKG 系统安装器 (企业/批量安装)**: [PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg](https://github.com/maifeipin/PersonalIME/releases/download/${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}/PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg)
-            - 📄 **macOS 哈希校验和**: [SHA256SUMS-macOS.txt](https://github.com/maifeipin/PersonalIME/releases/download/${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}/SHA256SUMS-macOS.txt)
-            
-            ---
-            
-            ### 安装与启用说明 (How to Install & Enable)
-            
-            #### Windows 启用说明:
-            1. 下载并运行 `PersonalIME-Setup-x64.exe`，按向导完成安装。
-            2. 在 Windows“设置 -> 时间和语言 -> 语言和区域 -> 键盘”中选用“人人 (RenRen IME)”。
-            
-            #### macOS 启用说明:
-            1. **安装输入法**:
-               - **首选方式 (推荐)**: 下载运行 `PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg` 安装器，按向导一键安装至系统 `/Library/Input Methods` 目录。
-               - **备选方式**: 打开 `PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg`，将 `PersonalIME.app` 复制到 `/Library/Input Methods` 目录。
-            2. **在系统中添加启用**:
-               - 打开 macOS「系统设置」-> 左侧点击「键盘」；
-               - 找到「文字输入」，点击右侧的「编辑...」按钮；
-               - 点击左下角的「+」（添加输入源）；
-               - 在左侧选择「简体中文」（或直接在下方搜索框搜 `PersonalIME`）；
-               - 在右侧选中「人人输入法 (PersonalIME)」，点击右下角「添加」；
-               - ⚠️ **关键一步**：在所有输入法管理窗口中，点击右下角蓝色的「完成 (Done)」按钮保存设置！
-            3. **开始打字**:
-               - 按快捷键 `Control + Space`（或点击右上角菜单栏输入法图标）切换至「人人输入法」，即可开始输入！
-            
-            ---
-            
-            ### 代码签名与安全说明 (Security & Gatekeeper)
-            > [!WARNING]
-            > 本项目为开源自动化构建产物，尚未附加商业数字签名证书：
-            > - **Windows**: SmartScreen 首次运行若提示“未知发布者”，点击“更多信息” -> “仍要运行”即可。
-            > - **macOS**: 若打开时提示“无法打开，因为无法验证开发者”，请打开 macOS「系统设置」->「隐私与安全性」，滑到最下方点击“仍要打开”（Open Anyway）即可正常运行。
-
   package-macos:
-    name: Package macOS DMG & Publish
-    needs: [ build-and-test-macos, package-and-release ]
+    name: Package macos
+    needs: [version, build-and-test-macos]
     runs-on: macos-latest
-    # Only package on push to main, tag push, or manual workflow_dispatch
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Determine Release Version
-        id: get_version
-        shell: bash
-        run: |
-          ver=""
-          if [ "${{ github.event.inputs.version }}" != "" ]; then
-            ver="${{ github.event.inputs.version }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            ver="${GITHUB_REF_NAME#v}"
-          else
-            shortSha="${GITHUB_SHA:0:7}"
-            dateStr="$(date +%Y%m%d)"
-            ver="1.0.0-ci.${dateStr}.${shortSha}"
-          fi
-          echo "Resolved Target Version: ${ver}"
-          echo "RELEASE_VERSION=${ver}" >> "${GITHUB_ENV}"
-          echo "version=${ver}" >> "${GITHUB_OUTPUT}"
+      - uses: actions/checkout@v4
 
       - name: Configure CMake (Release)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
@@ -310,6 +232,11 @@ jobs:
 
       - name: Create DMG and PKG
         run: |
+          plist=build/PersonalIME.app/Contents/Info.plist
+          plutil -replace CFBundleShortVersionString -string "${RELEASE_VERSION%-rc.*}" "$plist"
+          plutil -replace CFBundleVersion -string "${RELEASE_VERSION/-rc./fc}" "$plist"
+          codesign --force --sign - build/PersonalIME.app
+          codesign --verify build/PersonalIME.app
           mkdir -p out/release
           DMG="out/release/PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg"
           PKG="out/release/PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg"
@@ -318,7 +245,7 @@ jobs:
           pkgbuild --component build/PersonalIME.app --install-location "/Library/Input Methods" "${PKG}"
           echo "DMG_PATH=${DMG}" >> "${GITHUB_ENV}"
           echo "PKG_PATH=${PKG}" >> "${GITHUB_ENV}"
-          shasum -a 256 "${DMG}" "${PKG}" > out/release/SHA256SUMS-macOS.txt
+          (cd out/release && shasum -a 256 *.dmg *.pkg > SHA256SUMS-macOS.txt)
           cat out/release/SHA256SUMS-macOS.txt
 
       - name: Upload macOS Packages to CI Artifacts
@@ -331,12 +258,86 @@ jobs:
             out/release/SHA256SUMS-macOS.txt
           retention-days: 30
 
-      - name: Attach macOS Packages to GitHub Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+  publish:
+    name: Publish v${{ needs.version.outputs.version }}
+    needs: [version, package-windows, package-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', env.RELEASE_VERSION) }}
-          files: |
-            ${{ env.DMG_PATH }}
-            ${{ env.PKG_PATH }}
-            out/release/SHA256SUMS-macOS.txt
+          name: PersonalIME-Windows-x64-v${{ env.RELEASE_VERSION }}
+          path: out/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: PersonalIME-macOS-v${{ env.RELEASE_VERSION }}
+          path: out/release
+      - name: Verify both platforms before publishing
+        working-directory: out/release
+        run: |
+          test -s PersonalIME-Setup-x64.exe
+          test -s "PersonalIME-v$RELEASE_VERSION-portable-x64.zip"
+          test -s "PersonalIME-macOS-v$RELEASE_VERSION.dmg"
+          test -s "PersonalIME-macOS-v$RELEASE_VERSION.pkg"
+          sha256sum -c SHA256SUMS.txt
+          sha256sum -c SHA256SUMS-macOS.txt
+
+      - name: Publish both platforms together
+        uses: softprops/action-gh-release@v2
+        with:
+          target_commitish: ${{ github.sha }}
+          tag_name: v${{ env.RELEASE_VERSION }}
+          name: "人人 (RenRen IME) v${{ env.RELEASE_VERSION }}"
+          prerelease: ${{ needs.version.outputs.prerelease }}
+          make_latest: ${{ needs.version.outputs.prerelease == 'true' && 'false' || 'true' }}
+          fail_on_unmatched_files: true
+          files: out/release/*
+          body: |
+            ## 人人 (RenRen IME) 跨平台发行版 v${{ env.RELEASE_VERSION }}
+
+            > **让每个人都能拥有属于自己的输入法，做那个越来越懂你的输入伙伴。**
+
+            ### 产物清单与直接下载 (Artifacts & Direct Downloads)
+
+            #### 🪟 Windows (x64)
+            - 📦 **标准安装向导 (推荐)**: [PersonalIME-Setup-x64.exe](https://github.com/maifeipin/PersonalIME/releases/download/v${{ env.RELEASE_VERSION }}/PersonalIME-Setup-x64.exe)
+            - 🗜️ **绿色便携包 (解压即用免安装)**: [PersonalIME-v${{ env.RELEASE_VERSION }}-portable-x64.zip](https://github.com/maifeipin/PersonalIME/releases/download/v${{ env.RELEASE_VERSION }}/PersonalIME-v${{ env.RELEASE_VERSION }}-portable-x64.zip)
+            - 📄 **Windows 哈希校验和**: [SHA256SUMS.txt](https://github.com/maifeipin/PersonalIME/releases/download/v${{ env.RELEASE_VERSION }}/SHA256SUMS.txt)
+
+            #### 🍏 macOS (Universal: Apple Silicon arm64 + Intel x86_64)
+            - 🍏 **DMG 镜像安装包 (推荐拖拽安装)**: [PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg](https://github.com/maifeipin/PersonalIME/releases/download/v${{ env.RELEASE_VERSION }}/PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg)
+            - 📦 **PKG 系统安装器 (企业/批量安装)**: [PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg](https://github.com/maifeipin/PersonalIME/releases/download/v${{ env.RELEASE_VERSION }}/PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg)
+            - 📄 **macOS 哈希校验和**: [SHA256SUMS-macOS.txt](https://github.com/maifeipin/PersonalIME/releases/download/v${{ env.RELEASE_VERSION }}/SHA256SUMS-macOS.txt)
+
+            ---
+
+            ### 安装与启用说明 (How to Install & Enable)
+
+            #### Windows 启用说明:
+            1. 下载并运行 `PersonalIME-Setup-x64.exe`，按向导完成安装。
+            2. 在 Windows“设置 -> 时间和语言 -> 语言和区域 -> 键盘”中选用“人人 (RenRen IME)”。
+
+            #### macOS 启用说明:
+            1. **安装输入法**:
+               - **首选方式 (推荐)**: 下载运行 `PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.pkg` 安装器，按向导一键安装至系统 `/Library/Input Methods` 目录。
+               - **备选方式**: 打开 `PersonalIME-macOS-v${{ env.RELEASE_VERSION }}.dmg`，将 `PersonalIME.app` 复制到 `/Library/Input Methods` 目录。
+            2. **在系统中添加启用**:
+               - 打开 macOS「系统设置」-> 左侧点击「键盘」；
+               - 找到「文字输入」，点击右侧的「编辑...」按钮；
+               - 点击左下角的「+」（添加输入源）；
+               - 在左侧选择「简体中文」（或直接在下方搜索框搜 `PersonalIME`）；
+               - 在右侧选中「人人输入法 (PersonalIME)」，点击右下角「添加」；
+               - ⚠️ **关键一步**：在所有输入法管理窗口中，点击右下角蓝色的「完成 (Done)」按钮保存设置！
+            3. **开始打字**:
+               - 按快捷键 `Control + Space`（或点击右上角菜单栏输入法图标）切换至「人人输入法」，即可开始输入！
+
+            ---
+
+            ### 代码签名与安全说明 (Security & Gatekeeper)
+            > [!WARNING]
+            > 本项目为开源自动化构建产物，尚未附加商业数字签名证书：
+            > - **Windows**: SmartScreen 首次运行若提示“未知发布者”，点击“更多信息” -> “仍要运行”即可。
+            > - **macOS**: 若打开时提示“无法打开，因为无法验证开发者”，请打开 macOS「系统设置」->「隐私与安全性」，滑到最下方点击“仍要打开”（Open Anyway）即可正常运行。
