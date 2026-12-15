@@ -500,6 +500,7 @@ CTextInputProcessor::~CTextInputProcessor() {
     }
     m_unconfirmedCommits.clear(); // Durable journal or independent retry owner retains every result.
     StopDrainTimer();
+    UninitFocusSinks();
     UninitKeyEventSink();
     SetComposition(nullptr, nullptr, CompositionState::None);
     ResetAllCompositionlessContexts(false);
@@ -2051,6 +2052,10 @@ STDMETHODIMP CTextInputProcessor::QueryInterface(REFIID riid, void** ppvObj) {
         IsEqualIID(riid, IID_ITfTextInputProcessor) ||
         IsEqualIID(riid, IID_ITfTextInputProcessorEx)) {
         *ppvObj = static_cast<ITfTextInputProcessorEx*>(this);
+    } else if (IsEqualIID(riid, IID_ITfThreadFocusSink)) {
+        *ppvObj = static_cast<ITfThreadFocusSink*>(this);
+    } else if (IsEqualIID(riid, IID_ITfThreadMgrEventSink)) {
+        *ppvObj = static_cast<ITfThreadMgrEventSink*>(this);
     } else if (IsEqualIID(riid, IID_ITfKeyEventSink)) {
         *ppvObj = static_cast<ITfKeyEventSink*>(this);
     } else if (IsEqualIID(riid, IID_ITfCompositionSink)) {
@@ -2100,6 +2105,7 @@ STDMETHODIMP CTextInputProcessor::Activate(ITfThreadMgr* ptim, TfClientId tid) {
 
     m_isDeactivated = false;
     m_hasFocus = true;
+    m_threadFocusLost = false;
     m_pThreadMgr = ptim;
     m_pThreadMgr->AddRef();
     m_tfClientId = tid;
@@ -2108,6 +2114,8 @@ STDMETHODIMP CTextInputProcessor::Activate(ITfThreadMgr* ptim, TfClientId tid) {
         Deactivate();
         return E_FAIL;
     }
+
+    InitFocusSinks();
 
     // Register Display Attribute GUID to TfGuidAtom for inline composition underline rendering
     ITfCategoryMgr* pCatMgr = nullptr;
@@ -2148,6 +2156,7 @@ STDMETHODIMP CTextInputProcessor::Deactivate() {
     m_isDeactivated = true;
     ResetShiftTapState();
     SuppressAllQueuedEditSessions(true);
+    UninitFocusSinks();
     UninitKeyEventSink();
 
     if (m_pLangBarButton) {
@@ -2346,42 +2355,94 @@ void CTextInputProcessor::UpdateShiftKeyState(WPARAM wParam, LPARAM lParam, bool
     }
 }
 
+void CTextInputProcessor::InitFocusSinks() {
+    Microsoft::WRL::ComPtr<ITfSource> source;
+    if (FAILED(m_pThreadMgr->QueryInterface(IID_PPV_ARGS(&source))) || !source) return;
+
+    // Keep the key event fallback if the host only supports one of these sinks.
+    if (FAILED(source->AdviseSink(IID_ITfThreadFocusSink,
+            static_cast<ITfThreadFocusSink*>(this), &m_threadFocusCookie))) {
+        m_threadFocusCookie = TF_INVALID_COOKIE;
+    }
+    if (FAILED(source->AdviseSink(IID_ITfThreadMgrEventSink,
+            static_cast<ITfThreadMgrEventSink*>(this), &m_documentFocusCookie))) {
+        m_documentFocusCookie = TF_INVALID_COOKIE;
+    }
+}
+
+void CTextInputProcessor::UninitFocusSinks() {
+    if (m_threadFocusCookie == TF_INVALID_COOKIE && m_documentFocusCookie == TF_INVALID_COOKIE) return;
+    Microsoft::WRL::ComPtr<ITfSource> source;
+    if (!m_pThreadMgr || FAILED(m_pThreadMgr->QueryInterface(IID_PPV_ARGS(&source))) || !source) return;
+    if (m_threadFocusCookie != TF_INVALID_COOKIE) source->UnadviseSink(m_threadFocusCookie);
+    if (m_documentFocusCookie != TF_INVALID_COOKIE) source->UnadviseSink(m_documentFocusCookie);
+    m_threadFocusCookie = m_documentFocusCookie = TF_INVALID_COOKIE;
+}
+
+STDMETHODIMP CTextInputProcessor::OnSetThreadFocus() {
+    m_threadFocusLost = false;
+    // Regaining focus alone must never restore a stale candidate snapshot.
+    return S_OK;
+}
+
+STDMETHODIMP CTextInputProcessor::OnKillThreadFocus() {
+    m_threadFocusLost = true;
+    HandleFocusLoss();
+    return S_OK;
+}
+
+STDMETHODIMP CTextInputProcessor::OnSetFocus(ITfDocumentMgr* focused, ITfDocumentMgr*) {
+    if (m_isDeactivated || !m_hasFocus || !m_activeContextId) return S_OK;
+    Microsoft::WRL::ComPtr<ITfContext> top;
+    if (focused && SUCCEEDED(focused->GetTop(&top)) &&
+        reinterpret_cast<uint64_t>(top.Get()) == m_activeContextId) {
+        return S_OK;
+    }
+    HandleFocusLoss();
+    return S_OK;
+}
+
 STDMETHODIMP CTextInputProcessor::OnSetFocus(BOOL fForeground) {
-    m_hasFocus = (fForeground != FALSE);
     TSF_DBG("OnSetFocus fg=%d activeCtx=0x%llX compCtx=0x%llX",
             fForeground ? 1 : 0,
             static_cast<unsigned long long>(m_activeContextId),
             static_cast<unsigned long long>(m_compositionContextId));
-    if (!fForeground) {
-        ResetShiftTapState();
-        if (m_activeContextId != 0) {
-            AdvanceContextEpoch(m_activeContextId);
-        }
-        m_candidateWindow.Hide();
-        SuppressAllQueuedEditSessions(true);
-        ResetAllCompositionlessContexts(true);
-        if (m_pCompositionContext) {
-            uint64_t oldContextId = m_compositionContextId;
-            if (!HasQueuedEditSession(oldContextId)) {
-                bool termOk = TerminateCompositionOnHost();
-                if (termOk && m_pComposition == nullptr && GetPendingStatus(oldContextId) == PendingTerminationStatus::Succeeded) {
-                    m_ipcClient.ResetContext(m_sessionId, oldContextId);
-                }
-            }
-        } else if (m_activeContextId != 0 &&
-                   !HasQueuedEditSession(m_activeContextId) &&
-                   GetPendingStatus(m_activeContextId) == PendingTerminationStatus::Succeeded) {
-            m_ipcClient.ResetContext(m_sessionId, m_activeContextId);
-        }
-    }
+    if (!fForeground) HandleFocusLoss();
+    else if (!m_threadFocusLost && !m_isDeactivated) m_hasFocus = true;
     return S_OK;
+}
+
+void CTextInputProcessor::HandleFocusLoss() {
+    // Mark loss before calling the host: multiple sinks can fire reentrantly.
+    if (m_isDeactivated || !m_hasFocus) return;
+    m_hasFocus = false;
+    ResetShiftTapState();
+    if (m_activeContextId != 0) {
+        AdvanceContextEpoch(m_activeContextId);
+    }
+    m_candidateWindow.Hide();
+    SuppressAllQueuedEditSessions(true);
+    ResetAllCompositionlessContexts(true);
+    if (m_pCompositionContext) {
+        uint64_t oldContextId = m_compositionContextId;
+        if (!HasQueuedEditSession(oldContextId)) {
+            bool termOk = TerminateCompositionOnHost();
+            if (termOk && m_pComposition == nullptr && GetPendingStatus(oldContextId) == PendingTerminationStatus::Succeeded) {
+                m_ipcClient.ResetContext(m_sessionId, oldContextId);
+            }
+        }
+    } else if (m_activeContextId != 0 &&
+               !HasQueuedEditSession(m_activeContextId) &&
+               GetPendingStatus(m_activeContextId) == PendingTerminationStatus::Succeeded) {
+        m_ipcClient.ResetContext(m_sessionId, m_activeContextId);
+    }
 }
 
 STDMETHODIMP CTextInputProcessor::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
     if (!pfEaten) return E_POINTER;
     *pfEaten = FALSE;
 
-    if (ShouldFilterKeystroke(wParam) || IsContextReadOnly(pic)) {
+    if (m_threadFocusLost || ShouldFilterKeystroke(wParam) || IsContextReadOnly(pic)) {
         if (IsShiftKeyCode(wParam) || m_shiftTapPending) {
             SHIFT_DBG("OnTestKeyDown IGNORED vk=0x%X lp=0x%llX filtered=%d ro=%d pending=%d",
                       static_cast<unsigned>(wParam), static_cast<unsigned long long>(lParam),
@@ -2803,7 +2864,7 @@ bool CTextInputProcessor::ProcessKeyInternal(
     if (!pfEaten) return false;
     *pfEaten = FALSE;
 
-    if (ShouldFilterKeystroke(wParam) || IsContextReadOnly(pic)) {
+    if (m_threadFocusLost || ShouldFilterKeystroke(wParam) || IsContextReadOnly(pic)) {
         DrainUnconfirmedCommits();
         return false;
     }
@@ -2866,6 +2927,7 @@ bool CTextInputProcessor::ProcessKeyInternal(
         }
         m_activeContextId = contextId;
     }
+    if (m_threadFocusLost) return false;
     EnsureContextEpoch(contextId);
     m_hasFocus = true;
     m_isDeactivated = false;
@@ -3183,7 +3245,8 @@ bool CTextInputProcessor::ProcessKeyInternal(
                     HWND host = nullptr;
                     if (!m_isDeactivated && m_hasFocus && m_activeContextId == contextId &&
                         m_candidateWindow.ShouldShowWindow(snap) &&
-                        ResolveAnchorPointForContext(pic, TF_INVALID_EDIT_COOKIE, nullptr, false, &pt, &host)) {
+                        ResolveAnchorPointForContext(pic, TF_INVALID_EDIT_COOKIE, nullptr, false, &pt, &host) &&
+                        CanShowCandidateWindow(contextId, 0) && GetContextEpoch(contextId) == snap.context_epoch) {
                         m_candidateWindow.Show(snap, pt, host);
                     } else {
                         HideCandidateWindowIfOwnedBy(contextId);

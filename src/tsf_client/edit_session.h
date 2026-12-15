@@ -661,7 +661,10 @@ public:
                             pView->Release();
                         }
                     }
-                    if (gotAnchor) {
+                    // Resolving the caret can reenter TSF and change focus.
+                    if (gotAnchor && (m_generation == 0 ||
+                        (m_pTip && m_pTip->CanShowCandidateWindow(m_contextId, m_generation) &&
+                         m_pTip->GetContextEpoch(m_contextId) == m_snapshot.context_epoch))) {
                         m_pCandWnd->Show(m_snapshot, pt, host);
                     } else {
                         hideOwnedWindow();
@@ -762,8 +765,12 @@ private:
         if (m_pCandWnd && canShowUI && m_pCandWnd->ShouldShowWindow(m_snapshot)) {
             POINT pt{};
             HWND host = nullptr;
-            if (m_pTip->ResolveAnchorPointForContext(m_pContext, ec, nullptr, true, &pt, &host)) {
+            if (m_pTip->ResolveAnchorPointForContext(m_pContext, ec, nullptr, true, &pt, &host) &&
+                (m_generation == 0 || (m_pTip->CanShowCandidateWindow(m_contextId, m_generation) &&
+                 m_pTip->GetContextEpoch(m_contextId) == m_snapshot.context_epoch))) {
                 m_pCandWnd->Show(m_snapshot, pt, host);
+            } else if (m_generation != 0) {
+                m_pTip->HideCandidateWindowIfOwnedBy(m_contextId);
             } else {
                 m_pCandWnd->Hide();
             }

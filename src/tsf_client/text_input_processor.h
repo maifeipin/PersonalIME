@@ -92,6 +92,8 @@ struct EditRequestControlBlock {
 class CTextInputProcessor : 
     public ITfTextInputProcessorEx,
     public ITfKeyEventSink,
+    public ITfThreadFocusSink,
+    public ITfThreadMgrEventSink,
     public ITfCompositionSink,
     public ITfDisplayAttributeProvider,
     public ITfTextEditSink {
@@ -108,6 +110,15 @@ public:
     STDMETHODIMP Activate(ITfThreadMgr* ptim, TfClientId tid) override;
     STDMETHODIMP Deactivate() override;
     STDMETHODIMP ActivateEx(ITfThreadMgr* ptim, TfClientId tid, DWORD dwFlags) override;
+
+    // OS keyboard focus and logical document focus are independent in TSF.
+    STDMETHODIMP OnSetThreadFocus() override;
+    STDMETHODIMP OnKillThreadFocus() override;
+    STDMETHODIMP OnSetFocus(ITfDocumentMgr* focused, ITfDocumentMgr* previous) override;
+    STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
+    STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
+    STDMETHODIMP OnPushContext(ITfContext*) override { return S_OK; }
+    STDMETHODIMP OnPopContext(ITfContext*) override { return S_OK; }
 
     // ITfKeyEventSink
     STDMETHODIMP OnSetFocus(BOOL fForeground) override;
@@ -442,6 +453,9 @@ private:
     uint64_t m_terminationGeneration = 0;
     uint64_t m_editSessionGeneration = 0;
     bool m_hasFocus = true;
+    bool m_threadFocusLost = false;
+    DWORD m_threadFocusCookie = TF_INVALID_COOKIE;
+    DWORD m_documentFocusCookie = TF_INVALID_COOKIE;
     bool m_isDeactivated = false;
     ITfThreadMgr* m_pThreadMgr = nullptr;
     TfClientId m_tfClientId = TF_CLIENTID_NULL;
@@ -606,6 +620,9 @@ private:
     // Taskbar Tray / Language Bar button
     class CLangBarItemButton* m_pLangBarButton = nullptr;
 
+    void InitFocusSinks();
+    void UninitFocusSinks();
+    void HandleFocusLoss();
     bool InitKeyEventSink();
     void UninitKeyEventSink();
 };

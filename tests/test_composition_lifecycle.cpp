@@ -388,6 +388,42 @@ private:
     BOOL m_selChanged = FALSE;
 };
 
+class MockDocMgr : public ITfDocumentMgr {
+public:
+    explicit MockDocMgr(ITfContext* topCtx) : m_top(topCtx) { if (m_top) m_top->AddRef(); }
+    ~MockDocMgr() { if (m_top) m_top->Release(); }
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppvObj) override {
+        if (!ppvObj) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfDocumentMgr)) {
+            *ppvObj = static_cast<ITfDocumentMgr*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObj = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_cRef); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG cr = InterlockedDecrement(&m_cRef);
+        if (cr == 0) delete this;
+        return cr;
+    }
+    STDMETHODIMP CreateContext(TfClientId, DWORD, IUnknown*, ITfContext**, TfEditCookie*) override { return E_NOTIMPL; }
+    STDMETHODIMP Push(ITfContext*) override { return E_NOTIMPL; }
+    STDMETHODIMP Pop(DWORD) override { return E_NOTIMPL; }
+    STDMETHODIMP GetTop(ITfContext** ppCtx) override {
+        if (!ppCtx) return E_POINTER;
+        *ppCtx = m_top;
+        if (m_top) m_top->AddRef();
+        return m_top ? S_OK : S_FALSE;
+    }
+    STDMETHODIMP GetBase(ITfContext** ppCtx) override { return GetTop(ppCtx); }
+    STDMETHODIMP EnumContexts(IEnumTfContexts**) override { return E_NOTIMPL; }
+private:
+    LONG m_cRef = 1;
+    ITfContext* m_top = nullptr;
+};
+
 class MockContextView : public ITfContextView {
 public:
     explicit MockContextView(HWND hwnd) : m_hwnd(hwnd) {}
@@ -2085,6 +2121,57 @@ int TestAsyncQueuedEditSessionCommitAndFailureMatrix() {
         tip.Deactivate();
     }
 
+    // No key event from the new application is needed to dismiss the old UI.
+    {
+        MockContext ctxA, ctxB;
+        MockDocMgr docA(&ctxA), docB(&ctxB);
+        CTextInputProcessor tip;
+        tip.SetClientIdForTest(1);
+        Microsoft::WRL::ComPtr<ITfThreadFocusSink> thread;
+        Microsoft::WRL::ComPtr<ITfThreadMgrEventSink> documents;
+        CHECK_EQUAL(tip.QueryInterface(IID_PPV_ARGS(&thread)), S_OK, L"Thread focus sink exposed");
+        CHECK_EQUAL(tip.QueryInterface(IID_PPV_ARGS(&documents)), S_OK, L"Document focus sink exposed");
+        auto visible = [&]() { return IsWindowVisible(tip.GetCandidateWindowForTest().GetHwnd()); };
+        BOOL eaten = FALSE;
+        tip.OnKeyDown(&ctxA, 'A', 0, &eaten);
+        CHECK_TRUE(visible(), L"Initial candidates visible");
+        documents->OnSetFocus(&docA, nullptr);
+        CHECK_TRUE(visible(), L"Notification for the current document preserves candidates");
+
+        thread->OnKillThreadFocus();
+        CHECK_TRUE(!visible(), L"Thread loss alone hides candidates immediately");
+        int resets = server.m_resetCount.load();
+        documents->OnSetFocus(nullptr, &docA);
+        tip.OnSetFocus(FALSE);
+        thread->OnKillThreadFocus();
+        CHECK_EQUAL(server.m_resetCount.load(), resets, L"Duplicate loss does not reset twice");
+        tip.OnSetFocus(TRUE);
+        tip.OnKeyDown(&ctxA, 'A', 0, &eaten);
+        CHECK_EQUAL(eaten, FALSE, L"Key sink cannot override OS thread loss");
+        thread->OnSetThreadFocus();
+        CHECK_TRUE(!visible(), L"Returning does not restore old candidates");
+        tip.OnKeyDown(&ctxA, 'A', 0, &eaten);
+        CHECK_TRUE(visible(), L"Fresh input after thread return works");
+
+        documents->OnSetFocus(&docB, &docA);
+        CHECK_TRUE(!visible(), L"Document switch hides A before typing in B");
+        tip.OnKeyDown(&ctxB, 'B', 0, &eaten);
+        CHECK_TRUE(visible(), L"New document can display candidates");
+        documents->OnSetFocus(nullptr, &docB);
+        CHECK_TRUE(!visible(), L"Leaving all documents hides B");
+
+        ctxA.m_forceSyncBlocked = true;
+        ctxA.m_deferAsyncSession = true;
+        tip.OnKeyDown(&ctxA, 'A', 0, &eaten);
+        CHECK_EQUAL(tip.GetPendingEditSessionCount(), 1, L"Preedit queued before fast switch");
+        thread->OnKillThreadFocus();
+        thread->OnSetThreadFocus();
+        tip.OnSetFocus(TRUE);
+        ctxA.ExecuteDeferredSession();
+        CHECK_TRUE(!visible(), L"Late preedit stays hidden even after focus returns");
+        tip.Deactivate();
+    }
+
     server.Stop();
     IpcClient::SetPipeNameForTest(nullptr);
     std::wcout << L"[PASS] TF_S_ASYNC deferred EditSession lifecycle, receipts, failure rollback & focus safety verified!" << std::endl;
@@ -3470,42 +3557,6 @@ int TestStage71dUnicodeInjectionChannel() {
     //    Same top-level window A -> B switch without edit/selection notifications on A:
     //    old async commit completes -> MUST NOT inject into B, MUST settle CancelDiscard!
     {
-        class MockDocMgr : public ITfDocumentMgr {
-        public:
-            explicit MockDocMgr(ITfContext* topCtx) : m_top(topCtx) { if (m_top) m_top->AddRef(); }
-            ~MockDocMgr() { if (m_top) m_top->Release(); }
-            STDMETHODIMP QueryInterface(REFIID riid, void** ppvObj) override {
-                if (!ppvObj) return E_POINTER;
-                if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfDocumentMgr)) {
-                    *ppvObj = static_cast<ITfDocumentMgr*>(this);
-                    AddRef();
-                    return S_OK;
-                }
-                *ppvObj = nullptr;
-                return E_NOINTERFACE;
-            }
-            STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_cRef); }
-            STDMETHODIMP_(ULONG) Release() override {
-                LONG cr = InterlockedDecrement(&m_cRef);
-                if (cr == 0) delete this;
-                return cr;
-            }
-            STDMETHODIMP CreateContext(TfClientId, DWORD, IUnknown*, ITfContext**, TfEditCookie*) override { return E_NOTIMPL; }
-            STDMETHODIMP Push(ITfContext*) override { return E_NOTIMPL; }
-            STDMETHODIMP Pop(DWORD) override { return E_NOTIMPL; }
-            STDMETHODIMP GetTop(ITfContext** ppCtx) override {
-                if (!ppCtx) return E_POINTER;
-                *ppCtx = m_top;
-                if (m_top) m_top->AddRef();
-                return m_top ? S_OK : S_FALSE;
-            }
-            STDMETHODIMP GetBase(ITfContext** ppCtx) override { return GetTop(ppCtx); }
-            STDMETHODIMP EnumContexts(IEnumTfContexts**) override { return E_NOTIMPL; }
-        private:
-            LONG m_cRef = 1;
-            ITfContext* m_top = nullptr;
-        };
-
         class MockThreadMgr : public ITfThreadMgr {
         public:
             STDMETHODIMP QueryInterface(REFIID riid, void** ppvObj) override {
